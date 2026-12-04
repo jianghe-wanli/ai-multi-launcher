@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MuseLauncher" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="colorPrimary">@color/blue</item>
+        <item name="colorAccent">@color/blue</item>
+        <item name="colorControlActivated">@color/blue</item>
+        <item name="colorControlHighlight">@color/ripple</item>
+        <item name="android:textColorHighlight">@color/primary_soft_pressed</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_muted</item>
+        <item name="android:textColorHint">@color/text_dim</item>
+    </style>
+
+    <!-- ===== 文字层级 ===== -->
+    <style name="Muse.Text" parent="">
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="Muse.Text.ScreenTitle">
+        <item name="android:textSize">19sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.01</item>
+    </style>
+    <style name="Muse.Text.DialogTitle">
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Muse.Text.CardTitle">
+        <item name="android:textSize">14.5sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Muse.Text.RowTitle">
+        <item name="android:textSize">13.5sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+    <style name="Muse.Text.Body">
+        <item name="android:textSize">13.5sp</item>
+    </style>
+    <style name="Muse.Text.Caption">
+        <item name="android:textColor">@color/text_muted</item>
+        <item name="android:textSize">11.5sp</item>
+        <item name="android:lineSpacingExtra">2.5dp</item>
+        <item name="android:includeFontPadding">true</item>
+    </style>
+    <!-- 分区小标题：小号加粗 + 字距，区分于正文 -->
+    <style name="Muse.Text.Section">
+        <item name="android:textColor">@color/text_muted</item>
+        <item name="android:textSize">11.5sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.06</item>
+    </style>
+    <style name="Muse.Text.Badge">
+        <item name="android:textSize">11sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:paddingBottom">3dp</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <!-- ===== 卡片 ===== -->
+    <style name="Muse.Card" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/bg_card</item>
+        <item name="android:padding">16dp</item>
+    </style>
+
+    <!-- ===== 输入框 ===== -->
+    <style name="Muse.Input" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">46dp</item>
+        <item name="android:background">@drawable/bg_input</item>
+        <item name="android:paddingStart">13dp</item>
+        <item name="android:paddingEnd">13dp</item>
+        <item name="android:paddingTop">11dp</item>
+        <item name="android:paddingBottom">11dp</item>
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:textColorHint">@color/text_dim</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <!-- ===== 按钮（TextView 实现，高度统一 ≥ 36dp / 主操作 48dp） ===== -->
+    <style name="Muse.Button" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">center</item>
+        <item name="android:minHeight">38dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+    <style name="Muse.Button.Primary">
+        <item name="android:background">@drawable/bg_editbtn_ok</item>
+        <item name="android:textColor">@color/on_primary</item>
+    </style>
+    <style name="Muse.Button.Secondary">
+        <item name="android:background">@drawable/bg_editbtn</item>
+        <item name="android:textColor">@color/btn_gray_text</item>
+    </style>
+    <style name="Muse.Button.Outline">
+        <item name="android:background">@drawable/bg_btn_outline</item>
+        <item name="android:textColor">@color/btn_gray_text</item>
+    </style>
+    <style name="Muse.Button.DangerSoft">
+        <item name="android:background">@drawable/bg_btn_danger_soft</item>
+        <item name="android:textColor">@color/danger</item>
+    </style>
+    <!-- 卡片内的小号操作按钮 -->
+    <style name="Muse.Button.Small">
+        <item name="android:minHeight">32dp</item>
+        <item name="android:paddingStart">13dp</item>
+        <item name="android:paddingEnd">13dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:background">@drawable/bg_editbtn</item>
+        <item name="android:textColor">@color/btn_gray_text</item>
+    </style>
+    <!-- 页面级主操作（胶囊，48dp） -->
+    <style name="Muse.Button.Cta">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:background">@drawable/bg_blue_btn</item>
+        <item name="android:textColor">@color/on_primary</item>
+        <item name="android:textSize">15sp</item>
+    </style>
+    <!-- 分段选择器的单项（置于 bg_segment_track 轨道内） -->
+    <style name="Muse.SegmentItem" parent="Muse.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:textSize">12.5sp</item>
+        <item name="android:background">@drawable/bg_editbtn</item>
+        <item name="android:textColor">@color/btn_gray_text</item>
+    </style>
+</resources>

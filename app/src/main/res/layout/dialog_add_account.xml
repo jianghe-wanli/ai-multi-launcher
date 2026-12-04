@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  添加账号 / 平台对话框（替代 MainActivity.showAddAccountDialog() 中的代码构建）。
+  用法：dialog.setContentView(LayoutInflater.from(themedContext()).inflate(R.layout.dialog_add_account, null))
+  - addPlatformGrid：纵向容器，每行追加一个横向 LinearLayout，内含两个 item_platform_card（weight=1）
+  - addCustomUrl / addCustomName / addCustomSubmit：自定义网址区
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/addAccountRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_update_dialog"
+    android:orientation="vertical"
+    android:paddingTop="18dp"
+    android:paddingBottom="18dp">
+
+    <!-- 头部 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="20dp"
+        android:paddingEnd="10dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/addDialogTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/add_site_dialog_title"
+                android:textAppearance="@style/Muse.Text.DialogTitle" />
+
+            <TextView
+                android:id="@+id/addDialogSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/ui_add_dialog_sub"
+                android:textAppearance="@style/Muse.Text.Caption" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/addDialogClose"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_icon_btn"
+            android:contentDescription="@string/ui_cd_close"
+            android:padding="11dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_close"
+            app:tint="@color/icon_gray" />
+    </LinearLayout>
+
+    <ScrollView
+        android:id="@+id/addDialogScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp">
+
+            <TextView
+                android:id="@+id/addPlatformSectionTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:text="@string/ui_add_section_platforms"
+                android:textAppearance="@style/Muse.Text.Section" />
+
+            <!-- 2 列平台网格容器（由代码按行填充 item_platform_card） -->
+            <LinearLayout
+                android:id="@+id/addPlatformGrid"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical" />
+
+            <!-- 自定义网址 -->
+            <LinearLayout
+                android:id="@+id/addCustomCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:id="@+id/addCustomTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/add_site_custom_title"
+                    android:textAppearance="@style/Muse.Text.CardTitle" />
+
+                <EditText
+                    android:id="@+id/addCustomUrl"
+                    style="@style/Muse.Input"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/add_site_custom_url_hint"
+                    android:imeOptions="actionNext"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri"
+                    android:maxLines="1" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/addCustomName"
+                        style="@style/Muse.Input"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:hint="@string/add_site_custom_name_hint"
+                        android:imeOptions="actionDone"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:maxLength="16"
+                        android:maxLines="1" />
+
+                    <TextView
+                        android:id="@+id/addCustomSubmit"
+                        style="@style/Muse.Button.Primary"
+                        android:layout_height="46dp"
+                        android:layout_marginStart="8dp"
+                        android:paddingStart="20dp"
+                        android:paddingEnd="20dp"
+                        android:text="@string/add_site_custom_add"
+                        android:textSize="13.5sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部面板表面（仅顶部圆角） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/drawer_bg" />
+    <corners android:topLeftRadius="22dp" android:topRightRadius="22dp" />
+</shape>

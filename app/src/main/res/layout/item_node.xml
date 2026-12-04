@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  节点列表项（追加到 dialog_node_pool 的 nodeList）。
+  - 选中（已绑定当前账号）：根背景换 bg_node_item_selected，nodeItemCheck 设为 VISIBLE
+  - nodeItemDelay：按延迟切换 bg_badge_fast/_medium/_slow/_offline/_neutral 与文字色 status_*
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/nodeItemRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_node_item"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:minHeight="58dp"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="9dp"
+    android:paddingEnd="6dp"
+    android:paddingBottom="9dp">
+
+    <TextView
+        android:id="@+id/nodeItemProtocol"
+        style="@style/Muse.Text.Badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_badge_primary"
+        android:paddingStart="7dp"
+        android:paddingEnd="7dp"
+        android:textAllCaps="true"
+        android:textColor="@color/accent_text"
+        android:textSize="10sp" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/nodeItemName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textAppearance="@style/Muse.Text.RowTitle" />
+
+        <TextView
+            android:id="@+id/nodeItemSub"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="middle"
+            android:singleLine="true"
+            android:textColor="@color/text_muted"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <ImageView
+        android:id="@+id/nodeItemCheck"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginStart="8dp"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_check"
+        android:visibility="gone"
+        app:tint="@color/blue" />
+
+    <TextView
+        android:id="@+id/nodeItemDelay"
+        style="@style/Muse.Text.Badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/bg_badge_neutral"
+        android:text="@string/nodes_delay_timeout"
+        android:textColor="@color/status_neutral_text" />
+
+    <ImageButton
+        android:id="@+id/nodeItemDelete"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="2dp"
+        android:background="@drawable/bg_icon_btn"
+        android:contentDescription="@string/nodes_btn_clear"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_trash"
+        app:tint="@color/icon_neutral" />
+</LinearLayout>

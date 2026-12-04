@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 新版对话框布局（dialog_node_pool / dialog_add_account）使用的文案 -->
+<resources>
+    <string name="ui_cd_close">关闭</string>
+    <string name="ui_add_dialog_sub">选择平台，或用独立空间打开任意网站</string>
+    <string name="ui_add_section_platforms">常用平台</string>
+    <string name="ui_nodes_dialog_sub">内置 Mihomo 核心 · 点击节点绑定到当前账号</string>
+    <string name="ui_nodes_core_ready">核心就绪</string>
+    <string name="ui_nodes_paste">粘贴</string>
+    <string name="ui_nodes_search_hint">按名称、协议或地址筛选</string>
+    <string name="ui_nodes_section_list">节点列表</string>
+    <string name="ui_nodes_empty_title">还没有节点</string>
+    <string name="ui_nodes_empty_sub">在上方粘贴订阅或节点链接，然后点击「导入解析」</string>
+    <string name="ui_nodes_no_match">没有匹配的节点</string>
+</resources>

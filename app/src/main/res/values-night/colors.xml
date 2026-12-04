@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 夜间模式：石板 / 黑曜石分层表面（#0B0D12 → #12161F → #1A202D） -->
+
+    <!-- 基础表面层级（由深到浅：bg < drawer < card） -->
+    <color name="bg">#0B0D12</color>
+    <color name="chat_bg">#0F1218</color>
+    <color name="rail_bg">#0B0D12</color>
+    <color name="drawer_bg">#12161F</color>
+    <color name="card_bg">#1A202D</color>
+    <color name="bubble">#1A202D</color>
+
+    <!-- 文字与图标 -->
+    <color name="text_primary">#ECEFF4</color>
+    <color name="text_muted">#9AA3B2</color>
+    <color name="text_dim">#6B7485</color>
+    <color name="icon_primary">#B4BCCA</color>
+    <color name="icon_gray">#8A93A3</color>
+    <color name="icon_search">#7A8394</color>
+
+    <!-- 品牌与状态 -->
+    <color name="blue">#3B82F6</color>
+    <color name="green">#34D17A</color>
+
+    <!-- 分隔线、行与输入 -->
+    <color name="line">#232A38</color>
+    <color name="row_pressed">#1B2230</color>
+    <color name="row_active">#16264A</color>
+    <color name="input_bg">#0D1017</color>
+    <color name="btn_gray">#242C3B</color>
+    <color name="btn_gray_text">#D5DBE6</color>
+    <color name="add_card_bg">#0A3B82F6</color>
+    <color name="add_card_stroke">#2F3B52</color>
+    <color name="rail_add_stroke">#2C374A</color>
+    <color name="dot_off">#4B5567</color>
+    <color name="mtile_bg">#EAF0FB</color>
+    <color name="del_btn_bg">#E5484D</color>
+    <color name="splash_bg">#E60B0D12</color>
+    <color name="m_blue">#2F7CF6</color>
+    <color name="ic_launcher_bg">#FFFFFF</color>
+    <color name="fab_bg">#F21A202D</color>
+    <color name="fab_stroke">#4D60A5FA</color>
+    <color name="fab_text">#ECEFF4</color>
+
+    <!-- ===== 设计系统语义令牌（新增，旧名称全部保留） ===== -->
+    <color name="surface_base">#0B0D12</color>
+    <color name="surface">#12161F</color>
+    <color name="surface_elevated">#1A202D</color>
+    <color name="surface_sunken">#0D1017</color>
+    <color name="border_subtle">#242C3B</color>
+    <color name="border_strong">#323C4F</color>
+    <color name="border_focus">#60A5FA</color>
+    <color name="primary">#3B82F6</color>
+    <color name="primary_pressed">#2563EB</color>
+    <color name="primary_soft">#243B82F6</color>
+    <color name="primary_soft_pressed">#3D3B82F6</color>
+    <color name="primary_gradient_end">#60A5FA</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="accent_text">#60A5FA</color>
+    <color name="icon_neutral">#8A93A3</color>
+    <color name="status_fast">#34D17A</color>
+    <color name="status_medium">#FBBF24</color>
+    <color name="status_slow">#FB923C</color>
+    <color name="status_offline">#F87171</color>
+    <color name="status_fast_soft">#2622C55E</color>
+    <color name="status_medium_soft">#26F59E0B</color>
+    <color name="status_slow_soft">#26F97316</color>
+    <color name="status_offline_soft">#26EF4444</color>
+    <color name="status_neutral_soft">#242C3B</color>
+    <color name="status_neutral_text">#9AA3B2</color>
+    <color name="danger">#E5484D</color>
+    <color name="danger_pressed">#C93A3F</color>
+    <color name="danger_soft">#26EF4444</color>
+    <color name="ripple">#24FFFFFF</color>
+    <color name="ripple_on_primary">#33FFFFFF</color>
+    <color name="scrim">#99000000</color>
+</resources>

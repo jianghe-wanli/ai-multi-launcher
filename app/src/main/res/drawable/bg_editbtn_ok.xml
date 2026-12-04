@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 强调按钮 / 选中的选项 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/ripple_on_primary">
+    <item>
+        <shape>
+            <solid android:color="@color/blue" />
+            <corners android:radius="12dp" />
+        </shape>
+    </item>
+</ripple>

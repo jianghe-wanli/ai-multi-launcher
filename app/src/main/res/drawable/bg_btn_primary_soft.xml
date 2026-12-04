@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主色柔和按钮（配 @color/accent_text 文字） -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/primary_soft_pressed">
+    <item>
+        <shape>
+            <solid android:color="@color/primary_soft" />
+            <corners android:radius="12dp" />
+        </shape>
+    </item>
+</ripple>

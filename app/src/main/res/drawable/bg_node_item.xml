@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 节点列表项 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/ripple">
+    <item>
+        <shape>
+            <solid android:color="@color/card_bg" />
+            <stroke android:width="1dp" android:color="@color/border_subtle" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</ripple>

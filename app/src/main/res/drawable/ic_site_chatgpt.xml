@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- ChatGPT: six-fold interlocking knot -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,3.3L19.53,7.65L13.91,14.44M19.53,7.65L19.53,16.35L10.84,14.87M19.53,16.35L12,20.7L8.93,12.43M12,20.7L4.47,16.35L10.09,9.56M4.47,16.35L4.47,7.65L13.16,9.13M4.47,7.65L12,3.3L15.07,11.57"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+</vector>

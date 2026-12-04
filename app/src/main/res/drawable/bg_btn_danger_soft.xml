@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 危险操作（柔和底，配 @color/danger 文字） -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/ripple">
+    <item>
+        <shape>
+            <solid android:color="@color/danger_soft" />
+            <corners android:radius="12dp" />
+        </shape>
+    </item>
+</ripple>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 窄栏当前账号：主色浅底 + 主色环 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/row_active" />
+    <stroke android:width="1.5dp" android:color="@color/blue" />
+    <corners android:radius="14dp" />
+</shape>

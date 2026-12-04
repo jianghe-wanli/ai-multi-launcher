@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 分段选择器轨道：与未选中项同色，未选中项融入轨道 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@color/btn_gray" />
+    <corners android:radius="14dp" />
+</shape>

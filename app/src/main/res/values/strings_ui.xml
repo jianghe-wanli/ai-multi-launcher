@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 新版对话框布局（dialog_node_pool / dialog_add_account）使用的文案 -->
+<resources>
+    <string name="ui_cd_close">Close</string>
+    <string name="ui_add_dialog_sub">Pick a platform, or open any website in its own isolated space</string>
+    <string name="ui_add_section_platforms">Platforms</string>
+    <string name="ui_nodes_dialog_sub">Built-in Mihomo core · tap a node to bind it to the current account</string>
+    <string name="ui_nodes_core_ready">Core ready</string>
+    <string name="ui_nodes_paste">Paste</string>
+    <string name="ui_nodes_search_hint">Filter by name, protocol or host</string>
+    <string name="ui_nodes_section_list">Nodes</string>
+    <string name="ui_nodes_empty_title">No nodes yet</string>
+    <string name="ui_nodes_empty_sub">Paste a subscription or node links above, then tap Import</string>
+    <string name="ui_nodes_no_match">No nodes match the filter</string>
+</resources>
