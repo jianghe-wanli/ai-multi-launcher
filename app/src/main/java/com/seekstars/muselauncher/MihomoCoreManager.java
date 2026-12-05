@@ -61,6 +61,13 @@ public final class MihomoCoreManager {
     /** 一份订阅里最多自动剔除多少个 mihomo 不认识的节点 */
     private static final int MAX_DROPPED_NODES = 20;
     private static final long READY_TIMEOUT_MS = 5000L;
+    /** 启动后轮询 controller 的间隔：前几次很短（冷启动通常几百毫秒内就绪），之后退避到 250ms */
+    private static final long[] READY_BACKOFF_MS = {30L, 50L, 80L, 80L, 100L, 100L, 150L, 150L};
+    private static final long READY_BACKOFF_MAX_MS = 250L;
+    private static final String[] PROXY_ENV_VARS = {
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"};
+    private static final int HEALTH_TIMEOUT_MS = 2500;
+    private static final int MAX_FAILOVER_ATTEMPTS = 4;
     /** 运行不足这么久就退出，视为启动失败而不是意外崩溃，不自动重启 */
     private static final long MIN_UPTIME_FOR_RESTART_MS = 3000L;
     private static final int MAX_RESTARTS_PER_WINDOW = 3;
@@ -444,13 +451,7 @@ public final class MihomoCoreManager {
                     "-f", configFile.getAbsolutePath());
             pb.directory(workDir);
             pb.redirectErrorStream(true);
-            Map<String, String> env = pb.environment();
-            env.remove("HTTP_PROXY");
-            env.remove("HTTPS_PROXY");
-            env.remove("ALL_PROXY");
-            env.remove("http_proxy");
-            env.remove("https_proxy");
-            env.remove("all_proxy");
+            clearProxyEnv(pb.environment());
             process = pb.start();
             processStartedAt = System.currentTimeMillis();
             // 异步读取 stdout/stderr：既避免缓冲区阻塞，也把最近的输出留给 getLastCoreLog()
@@ -477,6 +478,7 @@ public final class MihomoCoreManager {
 
             // 等待 controller 真正能应答（而不只是端口被占用）
             long deadline = System.currentTimeMillis() + READY_TIMEOUT_MS;
+            int attempt = 0;
             while (System.currentTimeMillis() < deadline) {
                 if (!p.isAlive()) {
                     process = null;
@@ -488,7 +490,7 @@ public final class MihomoCoreManager {
                     lastError = "";
                     return true;
                 }
-                Thread.sleep(100L);
+                Thread.sleep(readyPollDelayMs(attempt++));
             }
             if (p.isAlive()) {
                 appendLog("[launcher] controller not ready after " + READY_TIMEOUT_MS + "ms, continuing");
@@ -506,6 +508,18 @@ public final class MihomoCoreManager {
             fail("无法启动代理核心 / cannot launch core: " + e.getMessage());
             return false;
         }
+    }
+
+    /** 第 attempt 次（从 0 起）就绪检查失败后的等待时间。 */
+    static long readyPollDelayMs(int attempt) {
+        if (attempt < 0) attempt = 0;
+        return attempt < READY_BACKOFF_MS.length ? READY_BACKOFF_MS[attempt] : READY_BACKOFF_MAX_MS;
+    }
+
+    /** 子进程不继承系统代理变量，避免核心自己的出站/本机控制请求被绕进代理。 */
+    static void clearProxyEnv(Map<String, String> env) {
+        if (env == null) return;
+        for (String key : PROXY_ENV_VARS) env.remove(key);
     }
 
     private static int exitCodeOf(Process p) {
@@ -634,15 +648,25 @@ public final class MihomoCoreManager {
     }
 
     private int queryNodeDelay(String nodeName) {
+        return queryNodeDelay(controllerBase(), nodeName, DELAY_TIMEOUT_MS);
+    }
+
+    private static String controllerBase() {
+        return "http://127.0.0.1:" + CONTROLLER_PORT;
+    }
+
+    /** 通过 mihomo controller 测一个节点的真实延迟；0 = 超时/失败。始终直连本机，不走任何代理。 */
+    static int queryNodeDelay(String controllerBase, String nodeName, int timeoutMs) {
+        if (nodeName == null || nodeName.isEmpty()) return 0;
         HttpURLConnection conn = null;
         try {
             String encoded = URLEncoder.encode(nodeName, "UTF-8").replace("+", "%20");
-            String urlStr = "http://127.0.0.1:" + CONTROLLER_PORT + "/proxies/" + encoded
-                    + "/delay?url=" + URLEncoder.encode(DELAY_TEST_URL, "UTF-8") + "&timeout=" + DELAY_TIMEOUT_MS;
+            String urlStr = controllerBase + "/proxies/" + encoded
+                    + "/delay?url=" + URLEncoder.encode(DELAY_TEST_URL, "UTF-8") + "&timeout=" + timeoutMs;
             conn = (HttpURLConnection) new URL(urlStr).openConnection(java.net.Proxy.NO_PROXY);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
-            conn.setReadTimeout(DELAY_TIMEOUT_MS + 1500);
+            conn.setReadTimeout(timeoutMs + 1500);
             int code = conn.getResponseCode();
             if (code != 200) return 0;
             String resp = new String(readAllBytes(conn.getInputStream()), StandardCharsets.UTF_8);
@@ -654,6 +678,68 @@ public final class MihomoCoreManager {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 节点健康检查与自动切换
+    // ---------------------------------------------------------------------------------------------
+
+    /** 节点探测器：返回延迟毫秒，0 表示不可用。 */
+    interface NodeProber {
+        int probe(String nodeName);
+    }
+
+    /**
+     * 通过本机 mihomo controller 检查单个节点是否可用，返回延迟毫秒（0 = 不可用或核心未就绪）。
+     * 要求核心已在运行且配置里有该节点；会发起网络请求，请勿在主线程调用。
+     */
+    public int checkNodeHealth(String nodeName) {
+        return queryNodeDelay(controllerBase(), nodeName, HEALTH_TIMEOUT_MS);
+    }
+
+    /**
+     * 检查节点，失效时自动换到可用的替补：
+     * 失效节点会在 pool 里标记为不可用并记为超时，再按 {@link NodePoolStore#pickFallbackNode} 依次探测替补，
+     * 最多探测 MAX_FAILOVER_ATTEMPTS 个替补。返回可用节点（原节点仍可用时就是它本身）；都不可用返回 null。
+     * 核心未就绪时不做判定，直接返回原节点，避免把所有节点误标为失效。
+     * 返回替补后，调用方需重新 syncAndEnsureRunning 才能拿到替补的本地端口。请勿在主线程调用。
+     */
+    public ProxyNode probeAndSelectHealthyNode(String nodeName, NodePoolStore pool, Set<String> avoidNames) {
+        if (pool == null) return null;
+        if (!isHealthy()) return pool.findByName(nodeName);
+        return probeAndSelectHealthyNode(this::checkNodeHealth, nodeName, pool, avoidNames, MAX_FAILOVER_ATTEMPTS);
+    }
+
+    static ProxyNode probeAndSelectHealthyNode(
+            NodeProber prober, String nodeName, NodePoolStore pool, Set<String> avoidNames, int maxFallbacks) {
+        if (prober == null || pool == null) return null;
+        Set<String> avoid = new HashSet<>();
+        if (avoidNames != null) avoid.addAll(avoidNames);
+        ProxyNode current = pool.findByName(nodeName);
+        String failedName = nodeName;
+        boolean changed = false;
+        ProxyNode result = null;
+        for (int tried = 0; ; tried++) {
+            if (current != null) {
+                int delay = prober.probe(current.name);
+                changed = true;
+                if (delay > 0) {
+                    pool.updateDelay(current.name, delay);
+                    pool.clearNodeUnhealthy(current.name);
+                    result = current;
+                    break;
+                }
+                pool.updateDelay(current.name, ProxyNode.DELAY_TIMEOUT);
+                pool.markNodeUnhealthy(current.name);
+                avoid.add(current.name);
+                failedName = current.name;
+            }
+            if (tried >= maxFallbacks) break;
+            current = pool.pickFallbackNode(failedName, avoid);
+            if (current == null) break;
+        }
+        if (changed) pool.persist();
+        return result;
     }
 
     // ---------------------------------------------------------------------------------------------
