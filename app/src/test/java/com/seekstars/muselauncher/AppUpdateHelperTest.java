@@ -68,4 +68,25 @@ public class AppUpdateHelperTest {
         assertFalse(AppUpdateHelper.isZipMagic(new byte[]{'<', 'h', 't', 'm'}, 4));
         assertFalse(AppUpdateHelper.isZipMagic(new byte[]{0x50, 0x4B}, 2));
     }
+
+    @Test
+    public void parseReleaseJson_matchesPreferredAbiAsset() {
+        String json = "{"
+                + "\"tag_name\":\"v2.0.0\","
+                + "\"name\":\"AI Multi Launcher v2.0.0\","
+                + "\"html_url\":\"https://github.com/jianghe-wanli/ai-multi-launcher/releases/tag/v2.0.0\","
+                + "\"body\":\"release notes\","
+                + "\"assets\":["
+                + "{\"name\":\"AIMultiLauncher-v2.0.0-x86_64.apk\",\"size\":25000000,\"browser_download_url\":\"https://example.com/x86_64.apk\"},"
+                + "{\"name\":\"AIMultiLauncher-v2.0.0-arm64.apk\",\"size\":23000000,\"browser_download_url\":\"https://example.com/arm64.apk\"}"
+                + "]}";
+        AppUpdateHelper.ReleaseInfo arm = AppUpdateHelper.parseReleaseJson(json, "arm64-v8a");
+        assertNotNull(arm);
+        assertEquals("AIMultiLauncher-v2.0.0-arm64.apk", arm.apkName);
+
+        AppUpdateHelper.ReleaseInfo x86 = AppUpdateHelper.parseReleaseJson(json, "x86_64");
+        assertNotNull(x86);
+        assertEquals("AIMultiLauncher-v2.0.0-x86_64.apk", x86.apkName);
+        assertTrue(AppUpdateHelper.RELEASES_API_URL.contains("jianghe-wanli/ai-multi-launcher"));
+    }
 }

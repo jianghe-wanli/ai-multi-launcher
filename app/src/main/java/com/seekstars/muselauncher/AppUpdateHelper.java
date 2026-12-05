@@ -28,9 +28,9 @@ import java.util.Locale;
 public final class AppUpdateHelper {
 
     public static final String RELEASES_API_URL =
-            "https://api.github.com/repos/seekstars306/muse-launcher/releases/latest";
+            "https://api.github.com/repos/jianghe-wanli/ai-multi-launcher/releases/latest";
     public static final String RELEASES_WEB_URL =
-            "https://github.com/seekstars306/muse-launcher/releases/latest";
+            "https://github.com/jianghe-wanli/ai-multi-launcher/releases/latest";
     /** 自动静默检查更新的最小间隔（24 小时） */
     public static final long AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
 
@@ -143,8 +143,13 @@ public final class AppUpdateHelper {
         return sb.toString().trim();
     }
 
-    /** 解析 GitHub Releases `/releases/latest` JSON 响应，自动挑选最合适的正式版 APK */
+    /** 解析 GitHub Releases `/releases/latest` JSON 响应，自动挑选匹配本机架构的正式版 APK */
     public static ReleaseInfo parseReleaseJson(String json) {
+        return parseReleaseJson(json, detectPrimaryAbi());
+    }
+
+    /** 按目标 ABI（如 arm64-v8a / x86_64）挑选最匹配的正式版 APK */
+    public static ReleaseInfo parseReleaseJson(String json, String preferredAbi) {
         if (json == null || json.trim().isEmpty()) return null;
         try {
             JSONObject root = new JSONObject(json);
@@ -158,10 +163,14 @@ public final class AppUpdateHelper {
             String htmlUrl = root.optString("html_url", "").trim();
             if (htmlUrl.isEmpty()) htmlUrl = RELEASES_WEB_URL;
 
+            String abi = preferredAbi == null ? "" : preferredAbi.toLowerCase(Locale.ROOT);
+            boolean wantArm64 = abi.contains("arm64") || abi.contains("aarch64");
+            boolean wantX86_64 = abi.contains("x86_64") || abi.contains("amd64");
+
             String bestUrl = "";
             String bestName = "";
             long bestSize = 0L;
-            int bestScore = -1;
+            int bestScore = Integer.MIN_VALUE;
             JSONArray assets = root.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
@@ -176,6 +185,15 @@ public final class AppUpdateHelper {
                     int score = 10;
                     if (lower.contains("release")) score += 5;
                     if (lower.contains("debug")) score -= 6;
+                    boolean isArm64 = lower.contains("arm64");
+                    boolean isX86_64 = lower.contains("x86_64");
+                    if (wantArm64) {
+                        if (isArm64) score += 20;
+                        else if (isX86_64) score -= 15;
+                    } else if (wantX86_64) {
+                        if (isX86_64) score += 20;
+                        else if (isArm64) score -= 15;
+                    }
                     if (score > bestScore) {
                         bestScore = score;
                         bestUrl = url;
@@ -188,6 +206,16 @@ public final class AppUpdateHelper {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    static String detectPrimaryAbi() {
+        try {
+            String[] abis = android.os.Build.SUPPORTED_ABIS;
+            if (abis != null && abis.length > 0 && abis[0] != null) return abis[0];
+        } catch (Throwable ignored) {
+        }
+        String arch = System.getProperty("os.arch", "");
+        return arch != null ? arch : "";
     }
 
     /** 拉取最新 Release 元数据（优先使用当前账号代理，代理不通时自动回退直连） */

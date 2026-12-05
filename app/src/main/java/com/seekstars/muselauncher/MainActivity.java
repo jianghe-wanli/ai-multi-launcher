@@ -604,7 +604,7 @@ public class MainActivity extends AppCompatActivity {
         });
         applyThemeToNativeUi();
 
-        // 加载失败遮罩：重试按钮重新加载当前账号页面
+        // 加载失败遮罩：重试按钮自动检测失效节点并故障转移，再重新加载当前账号页面
         findViewById(R.id.btnRetry).setOnClickListener(v -> {
             long curId = store.getCurrentId();
             if (currentWebView != null && curId >= 0) {
@@ -612,6 +612,60 @@ public class MainActivity extends AppCompatActivity {
                 hideErrorOverlay();
                 loadStartAt.put((int) curId, SystemClock.uptimeMillis());
                 Log.i("MusePerf", "load retry id=" + curId);
+                Account curAcc = store.findById(curId);
+                if (curAcc != null && nodePool != null
+                        && !Account.NODE_MODE_PROXY.equals(curAcc.nodeMode)
+                        && nodePool.list().size() > 1) {
+                    ProxyNode bound = nodePool.resolveNodeForAccount(curAcc, store.all());
+                    MihomoCoreManager core = MihomoCoreManager.get();
+                    if (bound != null && core.isRunning()) {
+                        final String oldName = bound.name;
+                        final long targetId = curAcc.id;
+                        final boolean isManual = Account.NODE_MODE_MANUAL.equals(curAcc.nodeMode);
+                        downloadExecutor.execute(() -> {
+                            Set<String> usedByOthers = new HashSet<>();
+                            List<Account> all = store.all();
+                            for (Account other : all) {
+                                if (other.id == targetId) continue;
+                                ProxyNode on = nodePool.resolveNodeForAccount(other, all);
+                                if (on != null) usedByOthers.add(on.name);
+                            }
+                            ProxyNode healthy = core.probeAndSelectHealthyNode(oldName, nodePool, usedByOthers);
+                            boolean switched = healthy != null && !healthy.name.equals(oldName);
+                            String newLocal = "";
+                            if (switched) {
+                                if (isManual) {
+                                    curAcc.nodeName = healthy.name;
+                                    store.save();
+                                }
+                                boolean synced = core.syncAndEnsureRunning(
+                                        getApplicationContext(), nodePool.list(), store.all(), nodePool);
+                                if (synced) {
+                                    newLocal = core.getLocalProxyForNode(healthy.name);
+                                }
+                            }
+                            final String finalLocal = newLocal;
+                            final ProxyNode finalHealthy = healthy;
+                            mainHandler.post(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                if (switched && finalHealthy != null) {
+                                    if (!finalLocal.isEmpty() && store.getCurrentId() == targetId) {
+                                        ProxyHelper.apply(finalLocal);
+                                    }
+                                    renderAccounts();
+                                    String msg = finalHealthy.delayMs > 0
+                                            ? "节点异常，已自动切换至 " + finalHealthy.name + " (" + finalHealthy.delayMs + "ms)"
+                                            : "节点异常，已自动切换至 " + finalHealthy.name;
+                                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                                }
+                                if (currentWebView != null && store.getCurrentId() == targetId) {
+                                    currentWebView.reload();
+                                }
+                            });
+                        });
+                        return;
+                    }
+                }
                 currentWebView.reload();
             }
         });
@@ -2281,6 +2335,9 @@ public class MainActivity extends AppCompatActivity {
             activeUpdateCancelFlag = null;
         }
         mainHandler.removeCallbacksAndMessages(null);
+        if (teamChatController != null) {
+            teamChatController.destroy();
+        }
         if (webContainer != null) webContainer.removeCallbacks(hideSplashRunnable);
         probeQueue = null;
         for (WebView popup : new ArrayList<>(transientPopups)) {
@@ -5844,6 +5901,22 @@ public class MainActivity extends AppCompatActivity {
         seLp.topMargin = dp(8);
         root.addView(search, seLp);
 
+        // 地区筛选条 + 隐藏信息节点 / 按延迟排序开关
+        android.widget.HorizontalScrollView filterScroll = new android.widget.HorizontalScrollView(tc);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout filterChips = new LinearLayout(tc);
+        filterChips.setOrientation(LinearLayout.HORIZONTAL);
+        filterChips.setGravity(Gravity.CENTER_VERTICAL);
+        filterScroll.addView(filterChips);
+        LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fsLp.topMargin = dp(7);
+        root.addView(filterScroll, fsLp);
+
+        final String[] selectedRegion = {"ALL"};
+        final boolean[] hideInfoNodes = {true};
+        final boolean[] sortByLatency = {false};
+
         // 说明「点按节点 = 绑定到当前账号」，并显示当前账号正在用的节点
         TextView bindTip = new TextView(tc);
         bindTip.setTextColor(textDim);
@@ -5856,8 +5929,8 @@ public class MainActivity extends AppCompatActivity {
         root.addView(bindTip, btLp);
 
         android.widget.ScrollView listScroll = new android.widget.ScrollView(tc);
-        int listH = Math.min(dp(280),
-                Math.round(getResources().getDisplayMetrics().heightPixels * 0.34f));
+        int listH = Math.min(dp(260),
+                Math.round(getResources().getDisplayMetrics().heightPixels * 0.32f));
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, listH);
         scLp.topMargin = dp(6);
@@ -5875,12 +5948,63 @@ public class MainActivity extends AppCompatActivity {
             refreshProxyNodesBadgeUi();
             boolean hasNodes = !nodes.isEmpty();
             search.setVisibility(hasNodes ? View.VISIBLE : View.GONE);
+            filterScroll.setVisibility(hasNodes ? View.VISIBLE : View.GONE);
             bindTip.setVisibility(hasNodes ? View.VISIBLE : View.GONE);
             listScroll.setVisibility(hasNodes ? View.VISIBLE : View.GONE);
             if (!hasNodes) {
                 if (!busy[0]) statusTv.setText(R.string.nodes_status_empty);
                 return;
             }
+            // 重建地区与排序筛选胶囊
+            filterChips.removeAllViews();
+            String[] regionOrder = {"ALL", "HK", "JP", "SG", "US", "TW", "EU", "OTHER"};
+            Map<String, Integer> regionCounts = new java.util.HashMap<>();
+            for (ProxyNode n : nodes) {
+                if (hideInfoNodes[0] && n.isInfoNode()) continue;
+                String r = ProxyNode.inferRegion(n.name);
+                Integer c = regionCounts.get(r);
+                regionCounts.put(r, c == null ? 1 : c + 1);
+            }
+            if (!"ALL".equals(selectedRegion[0]) && !regionCounts.containsKey(selectedRegion[0])) {
+                selectedRegion[0] = "ALL";
+            }
+            int chipIdx = 0;
+            for (String reg : regionOrder) {
+                if (!"ALL".equals(reg) && !regionCounts.containsKey(reg)) continue;
+                String label = "ALL".equals(reg) ? "全部" : (reg + " " + regionCounts.get(reg));
+                boolean active = reg.equals(selectedRegion[0]);
+                TextView chip = makeFilterChip(tc, label, active, blue, btnGrayText);
+                chip.setOnClickListener(v -> {
+                    selectedRegion[0] = reg;
+                    if (renderRef[0] != null) renderRef[0].run();
+                });
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+                if (chipIdx++ > 0) cp.leftMargin = dp(5);
+                filterChips.addView(chip, cp);
+            }
+            TextView sortChip = makeFilterChip(tc, sortByLatency[0] ? "按延迟✓" : "按延迟",
+                    sortByLatency[0], blue, btnGrayText);
+            sortChip.setOnClickListener(v -> {
+                sortByLatency[0] = !sortByLatency[0];
+                if (renderRef[0] != null) renderRef[0].run();
+            });
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+            spLp.leftMargin = dp(8);
+            filterChips.addView(sortChip, spLp);
+
+            TextView hideChip = makeFilterChip(tc, hideInfoNodes[0] ? "滤杂节点✓" : "含杂节点",
+                    hideInfoNodes[0], blue, btnGrayText);
+            hideChip.setOnClickListener(v -> {
+                hideInfoNodes[0] = !hideInfoNodes[0];
+                if (renderRef[0] != null) renderRef[0].run();
+            });
+            LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+            hiLp.leftMargin = dp(5);
+            filterChips.addView(hideChip, hiLp);
+
             Account cur = store.findById(store.getCurrentId());
             ProxyNode curNode = cur != null ? nodePool.resolveNodeForAccount(cur, store.all()) : null;
             String curNodeName = curNode != null ? curNode.name : "";
@@ -5893,10 +6017,9 @@ public class MainActivity extends AppCompatActivity {
             }
             Map<String, Integer> usage = nodeUsage(cur != null ? cur.id : -1L);
             String q = search.getText().toString().trim();
-            int shown = 0;
-            for (ProxyNode n : nodes) {
-                if (!nodeMatches(n, q)) continue;
-                shown++;
+            List<ProxyNode> filtered = NodePoolStore.filterAndSortNodes(
+                    nodes, q, selectedRegion[0], hideInfoNodes[0], sortByLatency[0]);
+            for (ProxyNode n : filtered) {
                 boolean isCur = n.name.equals(curNodeName);
                 Integer used = usage.get(n.name);
                 View item = makeNodeRow(tc, n, isCur,
@@ -5912,7 +6035,7 @@ public class MainActivity extends AppCompatActivity {
                 });
                 listBox.addView(item);
             }
-            if (shown == 0) {
+            if (filtered.isEmpty()) {
                 TextView empty = new TextView(tc);
                 empty.setText(R.string.node_search_empty);
                 empty.setTextColor(textMuted);
@@ -6126,6 +6249,19 @@ public class MainActivity extends AppCompatActivity {
         tv.setPadding(dp(8), dp(8), dp(8), dp(8));
         tv.setBackground(ContextCompat.getDrawable(tc, primary ? R.drawable.bg_editbtn_ok : R.drawable.bg_editbtn));
         tv.setTextColor(primary ? Color.WHITE : grayTextColor);
+        return tv;
+    }
+
+    private TextView makeFilterChip(Context tc, String label, boolean active, int accentBlue, int grayTextColor) {
+        TextView tv = new TextView(tc);
+        tv.setText(label);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        tv.setPadding(dp(10), 0, dp(10), 0);
+        tv.setBackground(ContextCompat.getDrawable(tc,
+                active ? R.drawable.bg_pill_btn_primary : R.drawable.bg_pill_btn_muted));
+        tv.setTextColor(active ? Color.WHITE : grayTextColor);
         return tv;
     }
 

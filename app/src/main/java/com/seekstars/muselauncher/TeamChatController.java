@@ -288,10 +288,48 @@ final class TeamChatController {
         msgScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateScrollBottomButton());
         msgScroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScrollBottomButton());
         msgList.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScrollBottomButton());
+        loadPersistedDomRules();
         applyTheme();
     }
 
+    private static final String PREF_DOM_RULES = "team_dom_rules_v1";
+    private static final String KEY_DOM_RULES_JSON = "custom_site_rules_json";
+    private final android.util.LruCache<String, CharSequence> markdownCache = new android.util.LruCache<>(128);
+    private final List<Long> renderedMsgIds = new ArrayList<>();
+
+    private void loadPersistedDomRules() {
+        try {
+            String saved = activity.getSharedPreferences(PREF_DOM_RULES, Context.MODE_PRIVATE)
+                    .getString(KEY_DOM_RULES_JSON, "");
+            if (saved != null && !saved.trim().isEmpty()) {
+                WebChatBridge.importCustomRulesJson(saved);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void savePersistedDomRules() {
+        try {
+            String json = WebChatBridge.exportCustomRulesJson();
+            activity.getSharedPreferences(PREF_DOM_RULES, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_DOM_RULES_JSON, json).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    void destroy() {
+        runToken++;
+        running = false;
+        main.removeCallbacksAndMessages(null);
+        markdownCache.evictAll();
+        msgViews.clear();
+        renderedMsgIds.clear();
+    }
+
     void applyTheme() {
+        markdownStyle = null;
+        markdownCache.evictAll();
+        renderedMsgIds.clear();
         Context tc = host.themedContext();
         int bg = ContextCompat.getColor(tc, R.color.bg);
         int drawerBg = ContextCompat.getColor(tc, R.color.drawer_bg);
@@ -690,12 +728,42 @@ final class TeamChatController {
         final boolean stick = forceScrollBottom || roomId != renderedRoomId
                 || msgViews.isEmpty() || distanceFromBottom() <= dp(140);
         forceScrollBottom = false;
+        Context tc = host.themedContext();
+        List<TeamChatModels.TeamMessage> msgs = store.listMessages(roomId);
+
+        // 增量快路径：同群且旧消息序列未变，仅追加新增消息 View，避免重绘整页
+        if (roomId == renderedRoomId && !renderedMsgIds.isEmpty() && msgs.size() >= renderedMsgIds.size()) {
+            boolean prefixMatches = true;
+            for (int i = 0; i < renderedMsgIds.size(); i++) {
+                if (msgs.get(i).id != renderedMsgIds.get(i)) {
+                    prefixMatches = false;
+                    break;
+                }
+            }
+            if (prefixMatches) {
+                if (msgs.size() > renderedMsgIds.size()) {
+                    SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
+                    for (int i = renderedMsgIds.size(); i < msgs.size(); i++) {
+                        TeamChatModels.TeamMessage m = msgs.get(i);
+                        View view = buildMessageView(tc, roomId, m, accMap, fmt);
+                        msgViews.put(m.id, view);
+                        renderedMsgIds.add(m.id);
+                        msgList.addView(view);
+                    }
+                    msgScroll.post(() -> {
+                        if (stick) scrollToBottom(false);
+                        else updateScrollBottomButton();
+                    });
+                }
+                return;
+            }
+        }
+
         renderedRoomId = roomId;
         msgList.removeAllViews();
         msgViews.clear();
-        Context tc = host.themedContext();
+        renderedMsgIds.clear();
         markdownStyle = null;
-        List<TeamChatModels.TeamMessage> msgs = store.listMessages(roomId);
 
         if (msgs.isEmpty()) {
             msgList.addView(buildEmptyGuideCard(tc));
@@ -706,6 +774,7 @@ final class TeamChatController {
         for (TeamChatModels.TeamMessage m : msgs) {
             View view = buildMessageView(tc, roomId, m, accMap, fmt);
             msgViews.put(m.id, view);
+            renderedMsgIds.add(m.id);
             msgList.addView(view);
         }
         msgScroll.post(() -> {
@@ -900,8 +969,18 @@ final class TeamChatController {
         }
 
         TextView body = new TextView(tc);
-        if (isUser) body.setText(m.content);
-        else body.setText(SimpleMarkdownRenderer.render(m.content, markdownStyle(tc, 13.5f)));
+        if (isUser) {
+            body.setText(m.content);
+        } else {
+            String content = m.content == null ? "" : m.content;
+            String cacheKey = m.id + ":" + content.hashCode();
+            CharSequence rendered = markdownCache.get(cacheKey);
+            if (rendered == null) {
+                rendered = SimpleMarkdownRenderer.render(content, markdownStyle(tc, 13.5f));
+                markdownCache.put(cacheKey, rendered);
+            }
+            body.setText(rendered);
+        }
         body.setTextColor(isUser ? Color.WHITE : ContextCompat.getColor(tc, R.color.text_primary));
         body.setTextSize(13.5f);
         body.setLineSpacing(dp(2), 1f);
@@ -2456,6 +2535,16 @@ final class TeamChatController {
         swAuto.setOnCheckedChangeListener((b, checked) -> syncAutoEnabled.run());
         syncAutoEnabled.run();
 
+        TextView btnDomRules = new TextView(tc);
+        btnDomRules.setText("站点 DOM 选择器兜底（网页改版应急）");
+        btnDomRules.setTextColor(ContextCompat.getColor(tc, R.color.accent_text));
+        btnDomRules.setTextSize(12.5f);
+        btnDomRules.setGravity(Gravity.CENTER);
+        btnDomRules.setBackgroundResource(R.drawable.bg_btn_primary_soft);
+        btnDomRules.setPadding(dp(12), dp(9), dp(12), dp(9));
+        btnDomRules.setOnClickListener(v -> showCustomDomRulesDialog());
+        root.addView(btnDomRules, rowLp(10));
+
         TextView saveBtn = new TextView(tc);
         saveBtn.setText(R.string.config_save);
         saveBtn.setTextColor(Color.WHITE);
@@ -2489,6 +2578,146 @@ final class TeamChatController {
             host.onTeamConfigUpdated();
         });
         dialog.show();
+    }
+
+    private void showCustomDomRulesDialog() {
+        Context tc = host.themedContext();
+        LinearLayout root = dialogRoot(tc);
+        root.addView(dialogTitle(tc, "站点 DOM 选择器兜底"));
+        root.addView(dialogHint(tc, "某平台网页改版导致无法发送或抓取回复时，可为该平台指定自定义 CSS 选择器；留空则使用内置规则。"), rowLp(4));
+
+        final String[] siteIds = {
+                SitePreset.MUSE.id, SitePreset.CUE.id, SitePreset.CHATGPT.id,
+                SitePreset.CLAUDE.id, SitePreset.GEMINI.id, SitePreset.DEEPSEEK.id, "custom"
+        };
+        final String[] siteNames = {"Muse", "Cue", "ChatGPT", "Claude", "Gemini", "DeepSeek", "自定义"};
+        final int[] selectedIdx = {0};
+
+        android.widget.HorizontalScrollView siteScroll = new android.widget.HorizontalScrollView(tc);
+        siteScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout siteChips = new LinearLayout(tc);
+        siteChips.setOrientation(LinearLayout.HORIZONTAL);
+        siteScroll.addView(siteChips);
+        root.addView(siteScroll, rowLp(10));
+
+        root.addView(sectionLabel(tc, "输入框 CSS 选择器（如 textarea, [contenteditable=\"true\"]）"), rowLp(10));
+        EditText etInputSel = new EditText(tc);
+        etInputSel.setBackgroundResource(R.drawable.bg_input);
+        etInputSel.setTextColor(ContextCompat.getColor(tc, R.color.text_primary));
+        etInputSel.setHintTextColor(ContextCompat.getColor(tc, R.color.text_dim));
+        etInputSel.setTextSize(12.5f);
+        etInputSel.setHint("留空使用内置输入框规则");
+        etInputSel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        etInputSel.setSingleLine(true);
+        root.addView(etInputSel, rowLp(4));
+
+        root.addView(sectionLabel(tc, "发送按钮 CSS 选择器（如 button[type=\"submit\"]）"), rowLp(8));
+        EditText etSendSel = new EditText(tc);
+        etSendSel.setBackgroundResource(R.drawable.bg_input);
+        etSendSel.setTextColor(ContextCompat.getColor(tc, R.color.text_primary));
+        etSendSel.setHintTextColor(ContextCompat.getColor(tc, R.color.text_dim));
+        etSendSel.setTextSize(12.5f);
+        etSendSel.setHint("留空使用内置发送规则");
+        etSendSel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        etSendSel.setSingleLine(true);
+        root.addView(etSendSel, rowLp(4));
+
+        root.addView(sectionLabel(tc, "AI 回复容器 CSS 选择器（如 .markdown, [data-message-author-role=\"assistant\"]）"), rowLp(8));
+        EditText etReplySel = new EditText(tc);
+        etReplySel.setBackgroundResource(R.drawable.bg_input);
+        etReplySel.setTextColor(ContextCompat.getColor(tc, R.color.text_primary));
+        etReplySel.setHintTextColor(ContextCompat.getColor(tc, R.color.text_dim));
+        etReplySel.setTextSize(12.5f);
+        etReplySel.setHint("留空使用内置抓取规则");
+        etReplySel.setPadding(dp(10), dp(8), dp(10), dp(8));
+        etReplySel.setSingleLine(true);
+        root.addView(etReplySel, rowLp(4));
+
+        final Runnable[] renderChipsRef = new Runnable[1];
+        Runnable loadSelected = () -> {
+            WebChatBridge.CustomSiteRule cur = WebChatBridge.getCustomSiteRule(siteIds[selectedIdx[0]]);
+            etInputSel.setText(cur != null ? cur.inputSelector : "");
+            etSendSel.setText(cur != null ? cur.sendSelector : "");
+            etReplySel.setText(cur != null ? cur.replySelector : "");
+        };
+        Runnable renderChips = () -> {
+            siteChips.removeAllViews();
+            int onPrimary = ContextCompat.getColor(tc, R.color.on_primary);
+            int muted = ContextCompat.getColor(tc, R.color.text_muted);
+            for (int i = 0; i < siteIds.length; i++) {
+                final int idx = i;
+                boolean hasRule = WebChatBridge.getCustomSiteRule(siteIds[i]) != null;
+                boolean active = i == selectedIdx[0];
+                TextView chip = new TextView(tc);
+                chip.setText(hasRule ? (siteNames[i] + " ●") : siteNames[i]);
+                chip.setTextSize(12f);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(10), dp(5), dp(10), dp(5));
+                chip.setBackgroundResource(active ? R.drawable.bg_pill_btn_primary : R.drawable.bg_pill_btn_muted);
+                chip.setTextColor(active ? onPrimary : muted);
+                chip.setOnClickListener(v -> {
+                    selectedIdx[0] = idx;
+                    loadSelected.run();
+                    if (renderChipsRef[0] != null) renderChipsRef[0].run();
+                });
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) cp.leftMargin = dp(6);
+                siteChips.addView(chip, cp);
+            }
+        };
+        renderChipsRef[0] = renderChips;
+        renderChips.run();
+        loadSelected.run();
+
+        LinearLayout btnRow = new LinearLayout(tc);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnReset = new TextView(tc);
+        btnReset.setText("恢复默认");
+        btnReset.setTextColor(ContextCompat.getColor(tc, R.color.text_primary));
+        btnReset.setTextSize(13f);
+        btnReset.setGravity(Gravity.CENTER);
+        btnReset.setBackgroundResource(R.drawable.bg_pill_btn_muted);
+        btnReset.setPadding(dp(12), dp(10), dp(12), dp(10));
+        btnRow.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnSaveRule = new TextView(tc);
+        btnSaveRule.setText(R.string.config_save);
+        btnSaveRule.setTextColor(Color.WHITE);
+        btnSaveRule.setTextSize(13f);
+        btnSaveRule.setTypeface(Typeface.DEFAULT_BOLD);
+        btnSaveRule.setGravity(Gravity.CENTER);
+        btnSaveRule.setBackgroundResource(R.drawable.bg_blue_btn);
+        btnSaveRule.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f);
+        svLp.leftMargin = dp(8);
+        btnRow.addView(btnSaveRule, svLp);
+        root.addView(btnRow, rowLp(12));
+
+        Dialog domDialog = newDialog(root);
+        btnReset.setOnClickListener(v -> {
+            WebChatBridge.clearCustomSiteRule(siteIds[selectedIdx[0]]);
+            savePersistedDomRules();
+            loadSelected.run();
+            renderChips.run();
+            Toast.makeText(activity, "已恢复 " + siteNames[selectedIdx[0]] + " 内置规则", Toast.LENGTH_SHORT).show();
+        });
+        btnSaveRule.setOnClickListener(v -> {
+            String inSel = etInputSel.getText().toString().trim();
+            String sendSel = etSendSel.getText().toString().trim();
+            String repSel = etReplySel.getText().toString().trim();
+            if (inSel.isEmpty() && sendSel.isEmpty() && repSel.isEmpty()) {
+                WebChatBridge.clearCustomSiteRule(siteIds[selectedIdx[0]]);
+            } else {
+                WebChatBridge.setCustomSiteRule(siteIds[selectedIdx[0]],
+                        new WebChatBridge.CustomSiteRule(inSel, sendSel, repSel));
+            }
+            savePersistedDomRules();
+            renderChips.run();
+            Toast.makeText(activity, "已保存 " + siteNames[selectedIdx[0]] + " DOM 规则", Toast.LENGTH_SHORT).show();
+            domDialog.dismiss();
+        });
+        domDialog.show();
     }
 
 
