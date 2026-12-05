@@ -201,7 +201,7 @@ public class TeamChatTest {
         assertEquals(1, store.listRooms().size());
         assertEquals("默认 AI 团队", store.listRooms().get(0).name);
         assertTrue(store.listMessages().isEmpty());
-        assertEquals(TeamChatModels.CONTEXT_STANDARD, store.listRooms().get(0).contextBudgetMode);
+        assertEquals(TeamChatModels.CONTEXT_DELTA, store.listRooms().get(0).contextBudgetMode);
         assertEquals(TeamChatModels.THREAD_PER_ROOM, store.listRooms().get(0).threadIsolationMode);
     }
 
@@ -409,7 +409,7 @@ public class TeamChatTest {
         assertEquals(TeamChatModels.CONTEXT_COMPACT, store.getRoom(1L).contextBudgetMode);
         assertEquals(TeamChatModels.THREAD_FRESH_EACH_TASK, store.getRoom(1L).threadIsolationMode);
         store.updateRoomContextSettings(1L, "bogus", "bogus");
-        assertEquals(TeamChatModels.CONTEXT_STANDARD, store.getRoom(1L).contextBudgetMode);
+        assertEquals(TeamChatModels.CONTEXT_DELTA, store.getRoom(1L).contextBudgetMode);
         assertEquals(TeamChatModels.THREAD_PER_ROOM, store.getRoom(1L).threadIsolationMode);
     }
 
@@ -656,5 +656,697 @@ public class TeamChatTest {
         String noHandoff = TeamOrchestrator.buildRevisionPrompt(null, exec, "竞品分析", "输出对比表", "旧稿", "意见", false);
         assertFalse(noHandoff.contains("四栏交接单"));
         assertFalse(noHandoff.contains("群聊上下文"));
+    }
+
+    // ───────── v1.8：大上下文与增量同步 ─────────
+
+    private static Map<Long, Account> mapOf(List<Account> accounts) {
+        Map<Long, Account> map = new HashMap<>();
+        for (Account a : accounts) map.put(a.id, a);
+        return map;
+    }
+
+    /** 10 总管、11 调研员、12 执行员，外加一个空闲账号 13「Claude 1」 */
+    private List<Account> fourAccounts() {
+        List<Account> accounts = new ArrayList<>(threeAccounts());
+        accounts.add(acc(13, "Claude 1", "claude"));
+        return accounts;
+    }
+
+    private TeamChatStore storeWithTeam() {
+        TeamChatStore store = new TeamChatStore(new MemoryKv());
+        store.ensureConfigForAccounts(threeAccounts());
+        return store;
+    }
+
+    @Test
+    public void contextModes_newDefaultsBudgetsAndLegacyCompatibility() {
+        assertEquals(32000, TeamChatModels.contextBudgetChars(TeamChatModels.CONTEXT_DELTA));
+        assertEquals(48000, TeamChatModels.contextBudgetChars(TeamChatModels.CONTEXT_FULL));
+        assertEquals(0, TeamChatModels.contextBudgetChars(TeamChatModels.CONTEXT_TURN_ONLY));
+        assertEquals(32000, TeamChatModels.contextBudgetChars(null));
+        for (String mode : new String[]{TeamChatModels.CONTEXT_COMPACT, TeamChatModels.CONTEXT_STANDARD,
+                TeamChatModels.CONTEXT_TURN_ONLY, TeamChatModels.CONTEXT_DELTA, TeamChatModels.CONTEXT_FULL}) {
+            assertEquals(mode, TeamChatModels.normalizeContextMode(mode));
+        }
+        assertEquals(TeamChatModels.CONTEXT_DELTA, TeamChatModels.normalizeContextMode("bogus"));
+        assertEquals(TeamChatModels.CONTEXT_DELTA, TeamChatModels.normalizeContextMode(null));
+        assertTrue(TeamChatModels.isLargeContextMode(TeamChatModels.CONTEXT_FULL));
+        assertFalse(TeamChatModels.isLargeContextMode(TeamChatModels.CONTEXT_STANDARD));
+
+        assertEquals(TeamChatModels.CONTEXT_DELTA, new TeamChatModels.TeamRoom(1L, "x").contextBudgetMode);
+        assertEquals(TeamChatModels.CONTEXT_DELTA, TeamChatModels.buildTemplateRoom(
+                2L, TeamChatModels.TEMPLATE_DEV, null, threeAccounts()).contextBudgetMode);
+
+        // v1.7 存下来的群：没有新字段，旧模式原样保留，新字段取默认值
+        TeamChatModels.TeamRoom old = roomWithHistory(TeamChatModels.CONTEXT_STANDARD);
+        org.json.JSONObject json = old.toJson();
+        for (String k : new String[]{"accountLastSeenMsgId", "autonomousChief", "maxAutonomousSteps",
+                "allowDynamicRoleAssign", "taskBoard"}) {
+            json.remove(k);
+        }
+        TeamChatModels.TeamRoom back = TeamChatModels.TeamRoom.fromJson(json);
+        assertEquals(TeamChatModels.CONTEXT_STANDARD, back.contextBudgetMode);
+        assertEquals(12, back.messages.size());
+        assertTrue(back.autonomousChief);
+        assertEquals(6, back.maxAutonomousSteps);
+        assertTrue(back.allowDynamicRoleAssign);
+        assertTrue(back.taskBoard.isEmpty());
+        assertTrue(back.accountLastSeenMsgId.isEmpty());
+        // 旧模式下按账号取上下文仍是摘要块
+        String ctx = TeamOrchestrator.buildContextBlockForAccount(back, 11L);
+        assertEquals(TeamOrchestrator.buildContextBlock(back), ctx);
+        assertTrue(ctx.contains("【最近对话摘要】"));
+        assertTrue(ctx.length() <= 2800);
+    }
+
+    @Test
+    public void deltaContext_onlyUnseenMessagesFromOthers() {
+        TeamChatStore store = storeWithTeam();
+        store.updateRoomBriefAndMemory(1L, "群规：结论要有出处", "已确认：目标用户是学生");
+        store.pinMessageToMemory(1L, "预算上限 5 万");
+        store.addMessage(TeamChatModels.SENDER_USER, -1L, "我", "", "", "做竞品分析");
+        store.addMessage(TeamChatModels.SENDER_CHIEF, 10L, "Muse 1", "总管", "muse", "总管的派工说明");
+        TeamChatModels.TeamMessage own = store.addMessage(
+                TeamChatModels.SENDER_SPECIALIST, 11L, "Cue 1", "调研员", "cue", "调研员自己的交接");
+        store.addMessage(TeamChatModels.SENDER_SYSTEM, -1L, "系统", "", "", "系统噪音");
+        store.addMessage(TeamChatModels.SENDER_ACTION, 10L, "Muse 1", "总管", "muse", "动作卡片");
+
+        // 游标为 0：同步最近的全部对话，但不带自己的消息和系统/动作消息
+        assertEquals(0L, store.getAccountLastSeenMsgId(1L, 11L));
+        String first = TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 11L);
+        assertTrue(first.startsWith("===== 群聊上下文"));
+        assertTrue(first.contains("群规：结论要有出处"));
+        assertTrue(first.contains("已确认：目标用户是学生"));
+        assertTrue(first.contains("预算上限 5 万"));
+        assertTrue(first.contains("【群对话记录】"));
+        assertTrue(first.contains("做竞品分析"));
+        assertTrue(first.contains("〔总管 · Muse 1〕\n总管的派工说明"));
+        assertFalse(first.contains("调研员自己的交接"));
+        assertFalse(first.contains("系统噪音"));
+        assertFalse(first.contains("动作卡片"));
+
+        // 推进游标后只带之后的新消息；游标只进不退
+        store.markAccountSeenUpTo(1L, 11L, own.id);
+        assertEquals(own.id, store.getAccountLastSeenMsgId(1L, 11L));
+        store.markAccountSeenUpTo(1L, 11L, 1L);
+        assertEquals(own.id, store.getAccountLastSeenMsgId(1L, 11L));
+        String none = TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 11L);
+        assertFalse(none.contains("总管的派工说明"));
+        assertFalse(none.contains("【新增群消息】"));
+        assertTrue(none.contains("群规：结论要有出处"));
+
+        store.addMessage(TeamChatModels.SENDER_SPECIALIST, 12L, "ChatGPT 1", "执行员", "chatgpt", "执行员的新产出");
+        store.addMessage(TeamChatModels.SENDER_SPECIALIST, 11L, "Cue 1", "调研员", "cue", "调研员第二次发言");
+        String delta = TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 11L);
+        assertTrue(delta.contains("【新增群消息】"));
+        assertTrue(delta.contains("〔执行员 · ChatGPT 1〕\n执行员的新产出"));
+        assertFalse(delta.contains("调研员第二次发言"));
+        assertFalse(delta.contains("总管的派工说明"));
+        assertFalse(delta.contains("做竞品分析"));
+        // 别的账号有自己的游标
+        assertTrue(TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 12L).contains("总管的派工说明"));
+
+        // 游标随群持久化；重置后回到全量
+        TeamChatModels.TeamRoom back = TeamChatModels.TeamRoom.fromJson(store.getRoom(1L).toJson());
+        assertEquals(Long.valueOf(own.id), back.accountLastSeenMsgId.get(11L));
+        store.resetAccountSeenCursors(1L);
+        assertEquals(0L, store.getAccountLastSeenMsgId(1L, 11L));
+        assertTrue(TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 11L).contains("总管的派工说明"));
+
+        // 每次新开网页会话的群不认游标
+        store.markAccountSeenUpTo(1L, 11L, store.getRoom(1L).latestMessageId());
+        store.updateRoomContextSettings(1L, null, TeamChatModels.THREAD_FRESH_EACH_TASK);
+        String fresh = TeamOrchestrator.buildContextBlockForAccount(store.getRoom(1L), 11L);
+        assertTrue(fresh.contains("总管的派工说明"));
+        assertTrue(fresh.contains("调研员自己的交接"));
+    }
+
+    @Test
+    public void deltaContext_keepsFullContentUpToBudget() {
+        TeamChatModels.TeamRoom room = new TeamChatModels.TeamRoom(1L, "大上下文");
+        String longReply = "开头" + repeat("长", 9000) + "结尾";
+        room.messages.add(new TeamChatModels.TeamMessage(1, TeamChatModels.SENDER_USER, -1L, "我", "", "", "最早的目标", 1));
+        for (int i = 2; i <= 6; i++) {
+            room.messages.add(new TeamChatModels.TeamMessage(i, TeamChatModels.SENDER_SPECIALIST, 12L,
+                    "ChatGPT 1", "执行员", "chatgpt", "第" + i + "条" + longReply, i));
+        }
+        String ctx = TeamOrchestrator.buildContextBlockForAccount(room, 11L);
+        assertTrue(ctx.length() <= 32000);
+        assertTrue(ctx.length() > 27000);
+        // 最新的消息原文完整保留，放不下的更早消息整条省略并注明
+        assertTrue(ctx.contains("第6条" + longReply));
+        assertTrue(ctx.contains("第4条" + longReply));
+        assertFalse(ctx.contains("第3条"));
+        assertFalse(ctx.contains("最早的目标"));
+        assertTrue(ctx.contains("（更早的 3 条消息因长度省略）"));
+
+        // 单条就超预算时截短保留
+        room.messages.clear();
+        room.messages.add(new TeamChatModels.TeamMessage(1, TeamChatModels.SENDER_SPECIALIST, 12L,
+                "ChatGPT 1", "执行员", "chatgpt", "巨型" + repeat("长", 60000), 1));
+        String clipped = TeamOrchestrator.buildContextBlockForAccount(room, 11L);
+        assertTrue(clipped.contains("巨型"));
+        assertTrue(clipped.length() <= 32000);
+        assertTrue(clipped.length() > 31000);
+    }
+
+    @Test
+    public void fullContext_carriesWholeConversationWithoutSummaryTruncation() {
+        TeamChatModels.TeamRoom room = roomWithHistory(TeamChatModels.CONTEXT_FULL);
+        String longReply = "详细交接" + repeat("字", 5000) + "收尾";
+        room.messages.add(new TeamChatModels.TeamMessage(13, TeamChatModels.SENDER_SPECIALIST, 11L,
+                "Cue 1", "调研员", "cue", longReply, 13));
+        room.accountLastSeenMsgId.put(11L, 13L);
+
+        // full 不看游标，也带目标账号自己的消息
+        String ctx = TeamOrchestrator.buildContextBlockForAccount(room, 11L);
+        assertTrue(ctx.length() > 2800);
+        assertTrue(ctx.length() <= 48000);
+        assertTrue(ctx.contains(longReply));
+        for (int i = 1; i <= 6; i++) {
+            assertTrue(ctx.contains("第" + i + "个目标"));
+            assertTrue(ctx.contains("第" + i + "轮结论"));
+        }
+        assertTrue(ctx.contains("群规：所有结论必须给出处"));
+        assertTrue(ctx.contains("预算上限 5 万"));
+        // 旧接口在大上下文模式下同样带原文
+        assertEquals(ctx, TeamOrchestrator.buildContextBlock(room));
+
+        for (int i = 0; i < 20; i++) {
+            room.messages.add(new TeamChatModels.TeamMessage(20 + i, TeamChatModels.SENDER_CHIEF, 10L,
+                    "Muse 1", "总管", "muse", "长结论" + i + repeat("字", 4000), 20 + i));
+        }
+        String big = TeamOrchestrator.buildContextBlockForAccount(room, 11L);
+        assertTrue(big.length() <= 48000);
+        assertTrue(big.length() > 40000);
+        assertTrue(big.contains("长结论19"));
+        assertFalse(big.contains("第1个目标"));
+
+        // turn_only 只有群背景
+        room.contextBudgetMode = TeamChatModels.CONTEXT_TURN_ONLY;
+        assertEquals("【群背景】\n群规：所有结论必须给出处", TeamOrchestrator.buildContextBlockForAccount(room, 11L));
+        room.brief = "";
+        assertEquals("", TeamOrchestrator.buildContextBlockForAccount(room, 11L));
+        assertEquals("", TeamOrchestrator.buildContextBlockForAccount(null, 11L));
+    }
+
+    @Test
+    public void seenCursors_resetWhenHistoryOrThreadGoesAway() {
+        MemoryKv kv = new MemoryKv();
+        TeamChatStore store = new TeamChatStore(kv);
+        store.ensureConfigForAccounts(threeAccounts());
+        TeamChatModels.TeamMessage m = store.addMessage(TeamChatModels.SENDER_USER, -1L, "我", "", "", "目标");
+        store.markAccountSeenUpTo(1L, 11L, m.id);
+        store.markAccountSeenUpTo(1L, 12L, m.id);
+        store.markAccountSeenUpTo(99L, 11L, m.id);
+        store.markAccountSeenUpTo(1L, -1L, m.id);
+        assertEquals(0L, store.getAccountLastSeenMsgId(99L, 11L));
+
+        // 第一次绑定会话不动游标；换会话后该账号重新全量同步
+        store.setAccountThreadUrl(1L, 11L, "https://muse.ai/c/1");
+        assertEquals(m.id, store.getAccountLastSeenMsgId(1L, 11L));
+        store.setAccountThreadUrl(1L, 11L, "https://muse.ai/c/2");
+        assertEquals(0L, store.getAccountLastSeenMsgId(1L, 11L));
+        assertEquals(m.id, store.getAccountLastSeenMsgId(1L, 12L));
+
+        // 清空消息后游标清零，且重启后新消息的 id 不会落到旧游标以下
+        store.clearMessages(1L);
+        assertEquals(0L, store.getAccountLastSeenMsgId(1L, 12L));
+        store.markAccountSeenUpTo(1L, 12L, 50L);
+        TeamChatStore reloaded = new TeamChatStore(kv);
+        assertEquals(50L, reloaded.getAccountLastSeenMsgId(1L, 12L));
+        TeamChatModels.TeamMessage next = reloaded.addMessage(TeamChatModels.SENDER_USER, -1L, "我", "", "", "新目标");
+        assertTrue(next.id > 50L);
+        assertTrue(TeamOrchestrator.buildContextBlockForAccount(reloaded.getRoom(1L), 12L).contains("新目标"));
+
+        // 账号被删除后游标一并清理
+        reloaded.ensureConfigForAccounts(Arrays.asList(acc(10, "Muse 1", "muse"), acc(11, "Cue 1", "cue")));
+        assertEquals(0L, reloaded.getAccountLastSeenMsgId(1L, 12L));
+    }
+
+    // ───────── v1.8：自主总管设置、任务板、动态任命 ─────────
+
+    @Test
+    public void autonomousSettings_defaultsClampAndPersist() {
+        MemoryKv kv = new MemoryKv();
+        TeamChatStore store = new TeamChatStore(kv);
+        TeamChatModels.TeamRoom room = store.getRoom(1L);
+        assertTrue(room.autonomousChief);
+        assertEquals(6, room.maxAutonomousSteps);
+        assertTrue(room.allowDynamicRoleAssign);
+
+        store.updateAutonomousSettings(1L, false, 99, false);
+        assertFalse(room.autonomousChief);
+        assertEquals(12, room.maxAutonomousSteps);
+        assertFalse(room.allowDynamicRoleAssign);
+        store.updateAutonomousSettings(1L, true, 0, true);
+        assertEquals(1, store.getRoom(1L).maxAutonomousSteps);
+        store.updateAutonomousSettings(1L, false, 4, false);
+        store.updateAutonomousSettings(99L, true, 4, true);
+
+        TeamChatModels.TeamRoom back = new TeamChatStore(kv).getRoom(1L);
+        assertFalse(back.autonomousChief);
+        assertEquals(4, back.maxAutonomousSteps);
+        assertFalse(back.allowDynamicRoleAssign);
+        TeamChatModels.TeamRoom copy = store.duplicateRoom(1L, "副本");
+        assertEquals(4, copy.maxAutonomousSteps);
+        assertFalse(copy.autonomousChief);
+
+        // 存坏的步数读回来也在 1..12 内
+        org.json.JSONObject json = back.toJson();
+        try {
+            json.put("maxAutonomousSteps", 500);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        assertEquals(12, TeamChatModels.TeamRoom.fromJson(json).maxAutonomousSteps);
+    }
+
+    @Test
+    public void boardItem_jsonRoundTripAndStatusNormalization() {
+        TeamChatModels.BoardItem b = new TeamChatModels.BoardItem("b7", " 调研  竞品定价 ", "@调研员", "进行中", 42L);
+        assertEquals("调研 竞品定价", b.title);
+        assertEquals("调研员", b.ownerLabel);
+        assertEquals(TeamChatModels.BOARD_RUNNING, b.status);
+        TeamChatModels.BoardItem back = TeamChatModels.BoardItem.fromJson(b.toJson());
+        assertEquals("b7", back.id);
+        assertEquals("调研 竞品定价", back.title);
+        assertEquals("调研员", back.ownerLabel);
+        assertEquals(TeamChatModels.BOARD_RUNNING, back.status);
+        assertEquals(42L, back.linkedMessageId);
+        assertNull(TeamChatModels.BoardItem.fromJson(null));
+        assertNull(TeamChatModels.BoardItem.fromJson(new org.json.JSONObject()));
+
+        assertEquals("pending", TeamChatModels.BOARD_PENDING);
+        assertEquals("running", TeamChatModels.BOARD_RUNNING);
+        assertEquals("done", TeamChatModels.BOARD_DONE);
+        assertEquals("blocked", TeamChatModels.BOARD_BLOCKED);
+        assertEquals(TeamChatModels.BOARD_DONE, TeamChatModels.normalizeBoardStatus("已完成"));
+        assertEquals(TeamChatModels.BOARD_DONE, TeamChatModels.normalizeBoardStatus("**DONE**"));
+        assertEquals(TeamChatModels.BOARD_PENDING, TeamChatModels.normalizeBoardStatus("未完成"));
+        assertEquals(TeamChatModels.BOARD_PENDING, TeamChatModels.normalizeBoardStatus("待办"));
+        assertEquals(TeamChatModels.BOARD_BLOCKED, TeamChatModels.normalizeBoardStatus("阻塞"));
+        assertEquals(TeamChatModels.BOARD_RUNNING, TeamChatModels.normalizeBoardStatus("in progress"));
+        assertEquals(TeamChatModels.BOARD_PENDING, TeamChatModels.normalizeBoardStatus("???"));
+        assertEquals(TeamChatModels.BOARD_PENDING, TeamChatModels.normalizeBoardStatus(null));
+    }
+
+    @Test
+    public void taskBoard_upsertByTitlePersistsAndClears() {
+        MemoryKv kv = new MemoryKv();
+        TeamChatStore store = new TeamChatStore(kv);
+        store.upsertBoardItem(1L, "调研竞品定价", TeamChatModels.BOARD_PENDING, "调研员", 0L);
+        store.upsertBoardItem(1L, "输出对比表", "running", "执行员", 5L);
+        store.upsertBoardItem(1L, "  ", "running", "执行员", 0L);
+        store.upsertBoardItem(99L, "别的群", "running", "", 0L);
+        List<TeamChatModels.BoardItem> board = store.getRoom(1L).taskBoard;
+        assertEquals(2, board.size());
+        assertEquals("b1", board.get(0).id);
+        assertEquals("b2", board.get(1).id);
+
+        // 标题相同即更新：空的负责人和 0 的关联消息不覆盖原值
+        store.upsertBoardItem(1L, "调研竞品定价", "done", "", 9L);
+        store.upsertBoardItem(1L, "输出对比表", null, "", 0L);
+        assertEquals(2, board.size());
+        assertEquals(TeamChatModels.BOARD_DONE, board.get(0).status);
+        assertEquals("调研员", board.get(0).ownerLabel);
+        assertEquals(9L, board.get(0).linkedMessageId);
+        assertEquals(TeamChatModels.BOARD_RUNNING, board.get(1).status);
+        assertEquals(5L, board.get(1).linkedMessageId);
+
+        TeamChatModels.TeamRoom back = new TeamChatStore(kv).getRoom(1L);
+        assertEquals(2, back.taskBoard.size());
+        assertEquals("调研竞品定价", back.taskBoard.get(0).title);
+        assertEquals(TeamChatModels.BOARD_DONE, back.taskBoard.get(0).status);
+        assertEquals("执行员", back.taskBoard.get(1).ownerLabel);
+
+        // 超出上限时先丢已完成的
+        for (int i = 0; i < TeamChatModels.MAX_BOARD_ITEMS - 1; i++) {
+            store.upsertBoardItem(1L, "任务" + i, "pending", "", 0L);
+        }
+        assertEquals(TeamChatModels.MAX_BOARD_ITEMS, board.size());
+        assertNull(store.getRoom(1L).findBoardItem("调研竞品定价"));
+        assertNotNull(store.getRoom(1L).findBoardItem("输出对比表"));
+
+        store.clearTaskBoard(1L);
+        assertTrue(store.getRoom(1L).taskBoard.isEmpty());
+        assertTrue(new TeamChatStore(kv).getRoom(1L).taskBoard.isEmpty());
+    }
+
+    @Test
+    public void assignOrUpdateRole_addsUpdatesAndProtectsChief() {
+        MemoryKv kv = new MemoryKv();
+        TeamChatStore store = new TeamChatStore(kv);
+        store.ensureConfigForAccounts(threeAccounts());
+        TeamChatModels.TeamConfig cfg = store.getRoom(1L).config;
+        assertEquals(2, cfg.members.size());
+
+        // 总管自己不能被改任
+        assertNull(store.assignOrUpdateRole(1L, 10L, "打杂", "x"));
+        assertEquals(10L, cfg.chiefAccountId);
+        assertNull(cfg.findMember(10L));
+        assertNull(store.assignOrUpdateRole(1L, -1L, "打杂", "x"));
+        assertNull(store.assignOrUpdateRole(99L, 13L, "打杂", "x"));
+
+        // 新账号作为专员加入
+        TeamChatModels.TeamMember added = store.assignOrUpdateRole(1L, 13L, "@法务 顾问", "审查合规风险");
+        assertNotNull(added);
+        assertEquals("法务顾问", added.roleLabel);
+        assertEquals(TeamChatModels.ROLE_CUSTOM, added.role);
+        assertEquals("审查合规风险", added.instruction);
+        assertTrue(added.enabled);
+        assertEquals(3, cfg.activeSpecialists().size());
+
+        // 已有成员：改角色名、启用；职责为空时保留原职责
+        cfg.findMember(11L).enabled = false;
+        TeamChatModels.TeamMember updated = store.assignOrUpdateRole(1L, 11L, "评审员", "");
+        assertSame(cfg.findMember(11L), updated);
+        assertEquals("评审员", updated.roleLabel);
+        assertEquals(TeamChatModels.ROLE_REVIEWER, updated.role);
+        assertTrue(updated.enabled);
+        assertSame(updated, cfg.findReviewer());
+        store.assignOrUpdateRole(1L, 11L, "评审员", "只看事实错误");
+        assertEquals("只看事实错误", cfg.findMember(11L).instruction);
+        store.assignOrUpdateRole(1L, 11L, "", "");
+        assertEquals("评审员", cfg.findMember(11L).roleLabel);
+        assertEquals("只看事实错误", cfg.findMember(11L).instruction);
+
+        // 与别的成员重名时加后缀
+        assertEquals("评审员-2", store.assignOrUpdateRole(1L, 13L, "评审员", "").roleLabel);
+        assertEquals(3, cfg.members.size());
+
+        TeamChatModels.TeamConfig back = new TeamChatStore(kv).getRoom(1L).config;
+        assertEquals(3, back.members.size());
+        assertEquals("评审员-2", back.findMember(13L).roleLabel);
+        assertEquals("审查合规风险", back.findMember(13L).instruction);
+    }
+
+    // ───────── v1.8：自主总管指令协议 ─────────
+
+    private TeamChatModels.TeamRoom teamRoom() {
+        TeamChatModels.TeamRoom room = new TeamChatModels.TeamRoom(1L, "自主群");
+        room.config.chiefAccountId = 10L;
+        room.config.members.add(new TeamChatModels.TeamMember(11L, TeamChatModels.ROLE_RESEARCH, "调研员", "", true));
+        room.config.members.add(new TeamChatModels.TeamMember(12L, TeamChatModels.ROLE_EXECUTION, "执行员", "", true));
+        return room;
+    }
+
+    private TeamOrchestrator.ChiefDecision decide(String reply, TeamChatModels.TeamRoom room) {
+        List<Account> accounts = fourAccounts();
+        return TeamOrchestrator.parseChiefDecision(reply, room, accounts, mapOf(accounts));
+    }
+
+    @Test
+    public void parseChiefDecision_callDirectives() {
+        TeamOrchestrator.ChiefDecision d = decide("先分头行动。\n"
+                + "[CALL @调研员] 调研 3 个竞品的定价\n"
+                + "  重点看学生优惠\n"
+                + "- **[CALL @执行员]**：搭好对比表模板\n"
+                + "【CALL @调研员】补充各家的退款政策\n"
+                + "[call @不存在的人] 做点什么", teamRoom());
+        assertEquals(2, d.calls.size());
+        assertEquals(11L, d.calls.get(0).account.id);
+        assertEquals("调研员", d.calls.get(0).member.roleLabel);
+        assertEquals("调研 3 个竞品的定价\n  重点看学生优惠\n补充各家的退款政策", d.calls.get(0).subtask);
+        assertEquals(12L, d.calls.get(1).account.id);
+        assertEquals("搭好对比表模板", d.calls.get(1).subtask);
+        assertEquals(Arrays.asList("不存在的人"), d.unresolvedCallTags);
+        assertTrue(d.hasDirectives);
+        assertFalse(d.isFinal);
+        assertFalse(d.needsUserInput);
+        assertEquals("", d.finalAnswer);
+        assertEquals("先分头行动。", d.cleanDisplayText);
+
+        // 整条写在括号里、按账号名点名
+        d = decide("[CALL @Cue1：查资料]\n[CALL @执行员 写初稿]", teamRoom());
+        assertEquals(2, d.calls.size());
+        assertEquals(11L, d.calls.get(0).account.id);
+        assertEquals("查资料", d.calls.get(0).subtask);
+        assertEquals("写初稿", d.calls.get(1).subtask);
+
+        // 没用 [CALL] 时退而认旧写法
+        d = decide("拆解如下：\n1. **@调研员**：调研定价\n2. @执行员: 输出表格", teamRoom());
+        assertEquals(2, d.calls.size());
+        assertEquals("调研定价", d.calls.get(0).subtask);
+        assertFalse(d.isFinal);
+        assertFalse(d.hasDirectives);
+    }
+
+    @Test
+    public void parseChiefDecision_assignDirectives() {
+        TeamChatModels.TeamRoom room = teamRoom();
+        TeamOrchestrator.ChiefDecision d = decide(
+                "[ASSIGN Claude 1 -> 法务顾问 | 审查合规风险，逐条给依据]\n"
+                        + "**[ASSIGN Cue 1 → 事实核查｜核对数据来源]**\n"
+                        + "[ASSIGN Muse 1 -> 打杂 | 不该生效]\n"
+                        + "[ASSIGN 查无此人 -> 助手 | 不该生效]\n"
+                        + "[ASSIGN] ChatGPT 1 -> 写手：负责成稿\n"
+                        + "[CALL @法务顾问] 看看用户协议\n"
+                        + "[CALL @事实核查] 核对第 2 节的数字", room);
+        assertEquals(3, d.assignments.size());
+        assertEquals(13L, d.assignments.get(0).account.id);
+        assertEquals("法务顾问", d.assignments.get(0).roleLabel);
+        assertEquals("审查合规风险，逐条给依据", d.assignments.get(0).instruction);
+        assertEquals(11L, d.assignments.get(1).account.id);
+        assertEquals("事实核查", d.assignments.get(1).roleLabel);
+        assertEquals("核对数据来源", d.assignments.get(1).instruction);
+        assertEquals(12L, d.assignments.get(2).account.id);
+        assertEquals("写手", d.assignments.get(2).roleLabel);
+        assertEquals("负责成稿", d.assignments.get(2).instruction);
+
+        // 同一条回复里可以点刚任命的角色
+        assertEquals(2, d.calls.size());
+        assertEquals(13L, d.calls.get(0).account.id);
+        assertEquals("法务顾问", d.calls.get(0).member.roleLabel);
+        assertEquals(11L, d.calls.get(1).account.id);
+        assertEquals("事实核查", d.calls.get(1).member.roleLabel);
+        assertTrue(d.unresolvedCallTags.isEmpty());
+        assertEquals("", d.cleanDisplayText);
+        // 解析不改群配置，落库由 assignOrUpdateRole 负责
+        assertNull(room.config.findMember(13L));
+        assertEquals("调研员", room.config.findMember(11L).roleLabel);
+
+        // 关闭动态任命后 [ASSIGN] 被忽略
+        room.allowDynamicRoleAssign = false;
+        d = decide("[ASSIGN Claude 1 -> 法务顾问 | 审查合规风险]\n[CALL @法务顾问] 看协议", room);
+        assertTrue(d.assignments.isEmpty());
+        assertTrue(d.calls.isEmpty());
+        assertEquals(Arrays.asList("法务顾问"), d.unresolvedCallTags);
+        assertFalse(d.isFinal);
+    }
+
+    @Test
+    public void parseChiefDecision_boardDirectives() {
+        TeamOrchestrator.ChiefDecision d = decide("更新一下计划。\n"
+                + "[BOARD] 调研竞品定价 | running | 调研员\n"
+                + "[BOARD] 输出对比表｜已完成｜@执行员\n"
+                + "- [BOARD 汇总结论 | pending]\n"
+                + "[BOARD] 只有标题\n"
+                + "[BOARD]", teamRoom());
+        assertEquals(4, d.boardUpdates.size());
+        assertEquals("调研竞品定价", d.boardUpdates.get(0).title);
+        assertEquals(TeamChatModels.BOARD_RUNNING, d.boardUpdates.get(0).status);
+        assertEquals("调研员", d.boardUpdates.get(0).ownerLabel);
+        assertEquals(TeamChatModels.BOARD_DONE, d.boardUpdates.get(1).status);
+        assertEquals("执行员", d.boardUpdates.get(1).ownerLabel);
+        assertEquals("汇总结论", d.boardUpdates.get(2).title);
+        assertEquals("", d.boardUpdates.get(2).ownerLabel);
+        assertEquals("只有标题", d.boardUpdates.get(3).title);
+        assertEquals(TeamChatModels.BOARD_PENDING, d.boardUpdates.get(3).status);
+        // 只更新任务板不算收尾
+        assertFalse(d.isFinal);
+        assertTrue(d.calls.isEmpty());
+        assertEquals("更新一下计划。", d.cleanDisplayText);
+    }
+
+    @Test
+    public void parseChiefDecision_askUser() {
+        TeamOrchestrator.ChiefDecision d = decide("信息还不够。\n[ASK_USER] 预算上限是多少？\n目标平台是 iOS 还是安卓？\n\n等你回复。",
+                teamRoom());
+        assertTrue(d.needsUserInput);
+        assertFalse(d.isFinal);
+        assertEquals("预算上限是多少？\n目标平台是 iOS 还是安卓？", d.askUserQuestion);
+        assertEquals("信息还不够。\n\n预算上限是多少？\n目标平台是 iOS 还是安卓？\n\n等你回复。", d.cleanDisplayText);
+
+        d = decide("**【ASK USER】：** 要不要包含海外竞品？", teamRoom());
+        assertTrue(d.needsUserInput);
+        assertEquals("要不要包含海外竞品？", d.askUserQuestion);
+
+        // 同时写了 [FINAL] 也先等用户
+        d = decide("[ASK_USER] 选 A 还是 B？\n[FINAL] 暂定 A", teamRoom());
+        assertTrue(d.needsUserInput);
+        assertFalse(d.isFinal);
+        assertEquals("暂定 A", d.finalAnswer);
+    }
+
+    @Test
+    public void parseChiefDecision_finalBlocks() {
+        String reply = "各位辛苦了。\n**[FINAL]**\n## 结论\n\n1. 选方案 A\n2. 预算 3 万\n\n"
+                + "[MEMORY_UPDATE]\n- 已确认：选方案 A\n[/MEMORY_UPDATE]";
+        TeamOrchestrator.ChiefDecision d = decide(reply, teamRoom());
+        assertTrue(d.isFinal);
+        assertFalse(d.needsUserInput);
+        assertTrue(d.calls.isEmpty());
+        assertEquals("## 结论\n\n1. 选方案 A\n2. 预算 3 万\n\n[MEMORY_UPDATE]\n- 已确认：选方案 A\n[/MEMORY_UPDATE]",
+                d.finalAnswer);
+        assertEquals("- 已确认：选方案 A", TeamOrchestrator.extractMemoryUpdate(d.finalAnswer));
+        assertTrue(d.cleanDisplayText.startsWith("各位辛苦了。\n\n## 结论"));
+        assertFalse(d.cleanDisplayText.contains("[FINAL]"));
+
+        // 行内、中文括号、结束标记
+        d = decide("好的。【FINAL】：答案是 42。\n[/FINAL]\n（以上）", teamRoom());
+        assertTrue(d.isFinal);
+        assertEquals("答案是 42。", d.finalAnswer);
+        assertEquals("好的。\n\n答案是 42。\n\n（以上）", d.cleanDisplayText);
+
+        // 标记后面没内容时取正文
+        d = decide("答案是 42。\n[FINAL]", teamRoom());
+        assertTrue(d.isFinal);
+        assertEquals("答案是 42。", d.finalAnswer);
+
+        // 还在派工就不算收尾
+        d = decide("[CALL @调研员] 再查一下\n\n[FINAL] 初步结论", teamRoom());
+        assertFalse(d.isFinal);
+        assertEquals(1, d.calls.size());
+        assertEquals("再查一下", d.calls.get(0).subtask);
+        assertEquals("初步结论", d.finalAnswer);
+    }
+
+    @Test
+    public void parseChiefDecision_multiDirectiveCombo() {
+        TeamOrchestrator.ChiefDecision d = decide("这个任务需要多一个人手，我来安排。\n\n"
+                + "[ASSIGN Claude 1 -> 法务顾问 | 审查合规风险]\n"
+                + "[BOARD] 调研定价 | running | 调研员\n"
+                + "[BOARD] 合规审查 | pending | 法务顾问\n"
+                + "[CALL @调研员] 调研 3 家竞品定价\n"
+                + "[CALL @法务顾问] 审查用户协议\n\n"
+                + "结果出来后我再汇总。", teamRoom());
+        assertEquals(1, d.assignments.size());
+        assertEquals(2, d.boardUpdates.size());
+        assertEquals(2, d.calls.size());
+        assertEquals(11L, d.calls.get(0).account.id);
+        assertEquals(13L, d.calls.get(1).account.id);
+        assertEquals("审查用户协议", d.calls.get(1).subtask);
+        assertEquals("", d.askUserQuestion);
+        assertEquals("", d.finalAnswer);
+        assertFalse(d.isFinal);
+        assertFalse(d.needsUserInput);
+        assertEquals("这个任务需要多一个人手，我来安排。\n\n结果出来后我再汇总。", d.cleanDisplayText);
+    }
+
+    @Test
+    public void parseChiefDecision_plainTextIsDirectFinalAnswer() {
+        String reply = "  1 + 1 = 2。\n\n这是个简单问题，我直接回答了。 ";
+        TeamOrchestrator.ChiefDecision d = decide(reply, teamRoom());
+        assertTrue(d.isFinal);
+        assertFalse(d.hasDirectives);
+        assertFalse(d.needsUserInput);
+        assertEquals(reply.trim(), d.finalAnswer);
+        assertEquals(reply.trim(), d.cleanDisplayText);
+        assertTrue(d.calls.isEmpty());
+        assertTrue(d.assignments.isEmpty());
+        assertTrue(d.boardUpdates.isEmpty());
+
+        // 正文里随口提到方括号不算指令
+        d = decide("数组下标写作 a[0]，[FINALLY] 不是指令。", teamRoom());
+        assertTrue(d.isFinal);
+        assertEquals("数组下标写作 a[0]，[FINALLY] 不是指令。", d.finalAnswer);
+
+        // 空回复既不是收尾也没有动作；room 和账号为空不崩
+        d = decide("  ", teamRoom());
+        assertFalse(d.isFinal);
+        assertEquals("", d.finalAnswer);
+        assertFalse(TeamOrchestrator.parseChiefDecision(null, null, null, null).isFinal);
+        assertTrue(TeamOrchestrator.parseChiefDecision("直接回答", null, null, null).isFinal);
+        assertTrue(TeamOrchestrator.parseChiefDecision("[CALL @调研员] x", null, null, null).calls.isEmpty());
+    }
+
+    @Test
+    public void stripControlDirectives_removesTagsKeepsProse() {
+        assertEquals("", TeamOrchestrator.stripControlDirectives(null));
+        assertEquals("普通回复，没有指令。", TeamOrchestrator.stripControlDirectives("普通回复，没有指令。"));
+        String text = "先说明一下思路。\n"
+                + "[ASSIGN Claude 1 -> 法务顾问 | 审查合规风险]\n"
+                + "[BOARD] 调研定价 | running | 调研员\n"
+                + "**[CALL @调研员]** 调研定价\n"
+                + "  附上来源\n\n"
+                + "中间的说明。\n"
+                + "[ASK_USER] 预算多少？\n\n"
+                + "[FINAL] 最终结论：\n- 选 A";
+        assertEquals("先说明一下思路。\n\n中间的说明。\n\n预算多少？\n\n最终结论：\n- 选 A",
+                TeamOrchestrator.stripControlDirectives(text));
+        String stripped = TeamOrchestrator.stripControlDirectives("好的 [CALL @调研员] 查一下\n收到后汇总。");
+        assertFalse(stripped.contains("[CALL"));
+        assertTrue(stripped.startsWith("好的"));
+    }
+
+    @Test
+    public void buildAutonomousChiefPrompt_explainsBudgetTeamBoardAndSyntax() {
+        TeamChatStore store = storeWithTeam();
+        List<Account> accounts = fourAccounts();
+        store.updateRoomBriefAndMemory(1L, "群规：结论要有出处", null);
+        store.updateAutonomousSettings(1L, true, 5, true);
+        store.upsertBoardItem(1L, "调研竞品定价", "running", "调研员", 0L);
+        store.addMessage(TeamChatModels.SENDER_USER, -1L, "我", "", "", "上一轮的目标");
+        store.addMessage(TeamChatModels.SENDER_CHIEF, 10L, "Muse 1", "总管", "muse", "上一轮的结论");
+        TeamChatModels.TeamMessage goal = store.addMessage(TeamChatModels.SENDER_USER, -1L, "我", "", "", "做竞品分析");
+        TeamChatModels.TeamMessage chiefStep = store.addMessage(
+                TeamChatModels.SENDER_CHIEF, 10L, "Muse 1", "总管", "muse", "总管第一步的派工");
+        TeamChatModels.TeamMessage handoff = store.addMessage(
+                TeamChatModels.SENDER_SPECIALIST, 11L, "Cue 1", "调研员", "cue", "产出：三家定价表" + repeat("。", 4000));
+        List<TeamChatModels.TeamMessage> transcript = Arrays.asList(goal, chiefStep, handoff);
+        TeamChatModels.TeamRoom room = store.getRoom(1L);
+
+        String p = TeamOrchestrator.buildAutonomousChiefPrompt(room, "做竞品分析", 2, transcript, accounts, mapOf(accounts));
+        assertTrue(p.startsWith("===== 群聊上下文"));
+        assertTrue(p.contains("群规：结论要有出处"));
+        assertTrue(p.contains("当前第 2 / 5 步"));
+        assertTrue(p.contains("还剩 3 步"));
+        assertTrue(p.contains("- @调研员（Cue 1）"));
+        assertTrue(p.contains("- @执行员（ChatGPT 1）"));
+        assertTrue(p.contains("【空闲账号】"));
+        assertTrue(p.contains("- Claude 1\n"));
+        assertFalse(p.contains("- Muse 1\n"));
+        assertTrue(p.contains("- 调研竞品定价 | running | 调研员"));
+        for (String syntax : new String[]{"[CALL @角色名]", "[ASSIGN 账号名 -> 角色名 | 职责说明]", "[BOARD]",
+                "[ASK_USER]", "[FINAL]"}) {
+            assertTrue(syntax, p.contains(syntax));
+        }
+        assertTrue(p.contains("用户目标：\n做竞品分析"));
+        // 本轮专员交接原文完整带上，且不在上下文块里重复；上一轮的对话在上下文块里
+        assertTrue(p.contains(handoff.content));
+        assertEquals(p.indexOf(handoff.content), p.lastIndexOf(handoff.content));
+        assertTrue(p.contains("上一轮的目标"));
+        assertTrue(p.indexOf("上一轮的目标") < p.indexOf("【步数预算】"));
+        // 总管沿用自己的网页会话：自己说过的不重复
+        assertFalse(p.contains("总管第一步的派工"));
+        assertFalse(p.contains("上一轮的结论"));
+
+        // 游标推进后，已同步过的交接不再重复
+        store.markAccountSeenUpTo(1L, 10L, handoff.id);
+        String seen = TeamOrchestrator.buildAutonomousChiefPrompt(room, "做竞品分析", 3, transcript, accounts, null);
+        assertFalse(seen.contains("产出：三家定价表"));
+        assertFalse(seen.contains("上一轮的目标"));
+        assertTrue(seen.contains("暂无新的专员回复"));
+
+        // 最后一步：不再给派工指令；关闭动态任命后不列空闲账号
+        store.updateAutonomousSettings(1L, true, 3, false);
+        String last = TeamOrchestrator.buildAutonomousChiefPrompt(room, "做竞品分析", 3, transcript, accounts, null);
+        assertTrue(last.contains("当前第 3 / 3 步"));
+        assertTrue(last.contains("这是最后一步"));
+        assertFalse(last.contains("[CALL @角色名]"));
+        assertFalse(last.contains("[ASSIGN"));
+        assertFalse(last.contains("【空闲账号】"));
+        assertTrue(last.contains("[FINAL]"));
+
+        // 每次新开会话的群：总管自己的话和全部交接都要带上
+        store.updateRoomContextSettings(1L, null, TeamChatModels.THREAD_FRESH_EACH_TASK);
+        String fresh = TeamOrchestrator.buildAutonomousChiefPrompt(room, "做竞品分析", 2, transcript, accounts, null);
+        assertTrue(fresh.contains("总管第一步的派工"));
+        assertTrue(fresh.contains("产出：三家定价表"));
+        assertTrue(fresh.contains("上一轮的结论"));
+
+        assertEquals("目标", TeamOrchestrator.buildAutonomousChiefPrompt(null, "目标", 1, null, null, null));
     }
 }

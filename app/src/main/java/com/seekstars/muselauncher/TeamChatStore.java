@@ -68,6 +68,10 @@ public final class TeamChatStore {
             for (TeamChatModels.TeamMessage m : r.messages) {
                 if (m.id >= nextMsgId) nextMsgId = m.id + 1;
             }
+            // 游标指向的消息可能已被清空或挤出，消息 id 不能回退到游标以下，否则新消息会被当成已读
+            for (Long seen : r.accountLastSeenMsgId.values()) {
+                if (seen >= nextMsgId) nextMsgId = seen + 1;
+            }
         }
         currentRoomId = kv.getLong(KEY_CURRENT_ROOM, -1L);
         if (findRoom(currentRoomId) == null) {
@@ -192,6 +196,9 @@ public final class TeamChatStore {
         room.pinnedFacts.addAll(src.pinnedFacts);
         room.contextBudgetMode = src.contextBudgetMode;
         room.threadIsolationMode = src.threadIsolationMode;
+        room.autonomousChief = src.autonomousChief;
+        room.maxAutonomousSteps = src.maxAutonomousSteps;
+        room.allowDynamicRoleAssign = src.allowDynamicRoleAssign;
         room.config = TeamChatModels.TeamConfig.fromJson(src.config.toJson());
         rooms.add(room);
         saveLocked();
@@ -235,7 +242,7 @@ public final class TeamChatStore {
         touchAndSave(room);
     }
 
-    /** 参数传 null 表示该项不改；无法识别的取值回落到默认（standard / per_room） */
+    /** 参数传 null 表示该项不改；无法识别的取值回落到默认（delta / per_room） */
     public synchronized void updateRoomContextSettings(
             long roomId, String contextBudgetMode, String threadIsolationMode) {
         TeamChatModels.TeamRoom room = findRoom(roomId);
@@ -315,14 +322,153 @@ public final class TeamChatStore {
             if (prev == null) return;
             room.accountThreadUrls.remove(accountId);
         }
+        // 换了或解绑了网页会话，新会话里没有之前的内容，下次要重新全量同步
+        if (prev != null) room.accountLastSeenMsgId.remove(accountId);
         touchAndSave(room);
     }
 
     public synchronized void clearAccountThreadUrls(long roomId) {
         TeamChatModels.TeamRoom room = findRoom(roomId);
-        if (room == null || room.accountThreadUrls.isEmpty()) return;
+        if (room == null || (room.accountThreadUrls.isEmpty() && room.accountLastSeenMsgId.isEmpty())) return;
         room.accountThreadUrls.clear();
+        room.accountLastSeenMsgId.clear();
         touchAndSave(room);
+    }
+
+    // ───────── 增量同步游标（每群 × 账号 已看到的最大消息 id）─────────
+
+    /** 该账号在本群已看过的最大消息 id；从未同步过返回 0 */
+    public synchronized long getAccountLastSeenMsgId(long roomId, long accountId) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null) return 0L;
+        Long v = room.accountLastSeenMsgId.get(accountId);
+        return v != null ? v : 0L;
+    }
+
+    /** 把游标推进到 messageId；只进不退 */
+    public synchronized void markAccountSeenUpTo(long roomId, long accountId, long messageId) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null || accountId <= 0 || messageId <= 0) return;
+        Long prev = room.accountLastSeenMsgId.get(accountId);
+        if (prev != null && prev >= messageId) return;
+        room.accountLastSeenMsgId.put(accountId, messageId);
+        touchAndSave(room);
+    }
+
+    /** 清掉本群所有账号的游标：下次给每个账号发消息时重新全量同步 */
+    public synchronized void resetAccountSeenCursors(long roomId) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null || room.accountLastSeenMsgId.isEmpty()) return;
+        room.accountLastSeenMsgId.clear();
+        touchAndSave(room);
+    }
+
+    // ───────── 总管自主编排设置 / 任务板 / 动态任命 ─────────
+
+    public synchronized void updateAutonomousSettings(
+            long roomId, boolean autonomousChief, int maxSteps, boolean allowDynamicRoleAssign) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null) return;
+        room.autonomousChief = autonomousChief;
+        room.maxAutonomousSteps = TeamChatModels.clampAutonomousSteps(maxSteps);
+        room.allowDynamicRoleAssign = allowDynamicRoleAssign;
+        touchAndSave(room);
+    }
+
+    /**
+     * 按标题（忽略大小写）新增或更新任务板的一项，返回该项；标题为空或群不存在返回 null。
+     * 更新时 status 传 null 或空串表示不改状态，ownerLabel 为空表示不改负责人，linkedMessageId <= 0 表示不改关联消息。
+     * 超出上限时先丢最旧的已完成项，没有已完成项就丢最旧的一项。
+     */
+    public synchronized TeamChatModels.BoardItem upsertBoardItem(
+            long roomId, String title, String status, String ownerLabel, long linkedMessageId) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null) return null;
+        TeamChatModels.BoardItem item = room.findBoardItem(title);
+        if (item != null) {
+            if (status != null && !status.trim().isEmpty()) {
+                item.status = TeamChatModels.normalizeBoardStatus(status);
+            }
+            String owner = TeamChatModels.sanitizeRoleLabel(ownerLabel);
+            if (!owner.isEmpty()) item.ownerLabel = owner;
+            if (linkedMessageId > 0) item.linkedMessageId = linkedMessageId;
+        } else {
+            long maxId = 0L;
+            for (TeamChatModels.BoardItem b : room.taskBoard) {
+                try {
+                    maxId = Math.max(maxId, Long.parseLong(b.id.replaceAll("\\D", "")));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            item = new TeamChatModels.BoardItem("b" + (maxId + 1), title, ownerLabel, status, linkedMessageId);
+            if (item.title.isEmpty()) return null;
+            room.taskBoard.add(item);
+            while (room.taskBoard.size() > TeamChatModels.MAX_BOARD_ITEMS) {
+                int drop = 0;
+                for (int i = 0; i < room.taskBoard.size() - 1; i++) {
+                    if (TeamChatModels.BOARD_DONE.equals(room.taskBoard.get(i).status)) {
+                        drop = i;
+                        break;
+                    }
+                }
+                room.taskBoard.remove(drop);
+            }
+        }
+        touchAndSave(room);
+        return item;
+    }
+
+    public synchronized void clearTaskBoard(long roomId) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null || room.taskBoard.isEmpty()) return;
+        room.taskBoard.clear();
+        touchAndSave(room);
+    }
+
+    /**
+     * 执行总管的 [ASSIGN]：给账号任命或改任角色并启用。已是成员就更新角色名和职责（职责为空则保留原职责），
+     * 不是成员就作为专员加入。角色名与别的成员重名时自动加「-2」这类后缀，保证 `@角色名` 不歧义。
+     * 不能改总管自己：accountId 是总管、无效，或群不存在时返回 null。
+     * 账号是否真实存在由调用方保证。
+     */
+    public synchronized TeamChatModels.TeamMember assignOrUpdateRole(
+            long roomId, long accountId, String roleLabel, String instruction) {
+        TeamChatModels.TeamRoom room = findRoom(roomId);
+        if (room == null || accountId <= 0 || accountId == room.config.chiefAccountId) return null;
+        TeamChatModels.TeamConfig cfg = room.config;
+        TeamChatModels.TeamMember member = cfg.findMember(accountId);
+        if (member != null && TeamChatModels.ROLE_CHIEF.equals(member.role)) return null;
+
+        String label = TeamChatModels.sanitizeRoleLabel(roleLabel);
+        if (label.isEmpty()) {
+            label = member != null ? member.roleLabel : TeamChatModels.defaultRoleLabel(TeamChatModels.ROLE_CUSTOM);
+        }
+        String base = label;
+        int n = 2;
+        while (roleLabelTaken(cfg, label, accountId)) label = base + "-" + n++;
+        String inst = instruction != null ? instruction.trim() : "";
+
+        if (member == null) {
+            member = new TeamChatModels.TeamMember(
+                    accountId, TeamChatModels.roleForLabel(base), label, inst, true);
+            cfg.members.add(member);
+        } else {
+            if (!label.equals(member.roleLabel)) {
+                member.role = TeamChatModels.roleForLabel(base);
+                member.roleLabel = label;
+            }
+            if (!inst.isEmpty()) member.instruction = inst;
+            member.enabled = true;
+        }
+        touchAndSave(room);
+        return member;
+    }
+
+    private static boolean roleLabelTaken(TeamChatModels.TeamConfig cfg, String label, long exceptAccountId) {
+        for (TeamChatModels.TeamMember m : cfg.members) {
+            if (m.accountId != exceptAccountId && label.equalsIgnoreCase(m.roleLabel)) return true;
+        }
+        return false;
     }
 
     // ───────── 成员配置 ─────────
@@ -356,6 +502,7 @@ public final class TeamChatStore {
             }
         }
         if (room.accountThreadUrls.keySet().retainAll(validIds)) changed = true;
+        if (room.accountLastSeenMsgId.keySet().retainAll(validIds)) changed = true;
         if (config.chiefAccountId <= 0 || !validIds.contains(config.chiefAccountId)) {
             config.chiefAccountId = accounts.get(0).id;
             changed = true;
@@ -446,6 +593,7 @@ public final class TeamChatStore {
         TeamChatModels.TeamRoom room = findRoom(roomId);
         if (room == null) return;
         room.messages.clear();
+        room.accountLastSeenMsgId.clear();
         touchAndSave(room);
     }
 }

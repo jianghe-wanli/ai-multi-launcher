@@ -26,11 +26,17 @@ public final class TeamChatModels {
     public static final String SENDER_CHIEF = "chief";
     public static final String SENDER_SPECIALIST = "specialist";
     public static final String SENDER_SYSTEM = "system";
+    /** 总管自主动作（派工、任命、任务板更新等）在时间线里的紧凑动作卡片 */
+    public static final String SENDER_ACTION = "action";
 
-    /** 上下文预算：精简（约 1200 字） */
+    /** 旧版摘要模式：精简（约 1200 字）。v1.7 存下来的群继续可用，新群不再默认用它 */
     public static final String CONTEXT_COMPACT = "compact";
-    /** 上下文预算：标准（约 2800 字） */
+    /** 旧版摘要模式：标准（约 2800 字）。v1.7 存下来的群继续可用，新群不再默认用它 */
     public static final String CONTEXT_STANDARD = "standard";
+    /** 增量同步（新群默认）：每个账号只补发它还没见过的其他成员消息，原文不截断，上限 32000 字 */
+    public static final String CONTEXT_DELTA = "delta";
+    /** 全量同步：每次带上完整群对话，上限 48000 字 */
+    public static final String CONTEXT_FULL = "full";
     /** 上下文预算：只带本轮任务（不带历史，仅保留群背景） */
     public static final String CONTEXT_TURN_ONLY = "turn_only";
 
@@ -51,12 +57,66 @@ public final class TeamChatModels {
     public static final int MAX_BRIEF_CHARS = 2000;
     public static final int MAX_SHARED_MEMORY_CHARS = 2000;
 
+    public static final String BOARD_PENDING = "pending";
+    public static final String BOARD_RUNNING = "running";
+    public static final String BOARD_DONE = "done";
+    public static final String BOARD_BLOCKED = "blocked";
+    public static final int MAX_BOARD_ITEMS = 30;
+    public static final int MAX_BOARD_TITLE_CHARS = 80;
+    public static final int MAX_ROLE_LABEL_CHARS = 20;
+
+    public static final int MIN_AUTONOMOUS_STEPS = 1;
+    public static final int MAX_AUTONOMOUS_STEPS = 12;
+    public static final int DEFAULT_AUTONOMOUS_STEPS = 6;
+
     private TeamChatModels() {
     }
 
     public static String normalizeContextMode(String mode) {
-        if (CONTEXT_COMPACT.equals(mode) || CONTEXT_TURN_ONLY.equals(mode)) return mode;
-        return CONTEXT_STANDARD;
+        if (CONTEXT_COMPACT.equals(mode) || CONTEXT_STANDARD.equals(mode)
+                || CONTEXT_TURN_ONLY.equals(mode) || CONTEXT_FULL.equals(mode)) return mode;
+        return CONTEXT_DELTA;
+    }
+
+    /** delta / full 这两种带原文的大上下文模式 */
+    public static boolean isLargeContextMode(String mode) {
+        String m = normalizeContextMode(mode);
+        return CONTEXT_DELTA.equals(m) || CONTEXT_FULL.equals(m);
+    }
+
+    public static int clampAutonomousSteps(int steps) {
+        return Math.max(MIN_AUTONOMOUS_STEPS, Math.min(MAX_AUTONOMOUS_STEPS, steps));
+    }
+
+    /** 任务板状态归一化，认得常见的中英文写法；认不出的算 pending */
+    public static String normalizeBoardStatus(String status) {
+        if (status == null) return BOARD_PENDING;
+        String s = status.replaceAll("[\\s*`_\\[\\]【】]+", "").toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty()) return BOARD_PENDING;
+        if (s.contains("block") || s.contains("阻塞") || s.contains("受阻") || s.contains("卡住")
+                || s.contains("失败")) return BOARD_BLOCKED;
+        if (s.contains("未完成") || s.contains("未开始") || s.contains("待") || s.contains("pending")
+                || s.contains("todo")) return BOARD_PENDING;
+        if (s.contains("done") || s.contains("完成") || s.contains("finish") || s.contains("complete")) {
+            return BOARD_DONE;
+        }
+        if (s.contains("run") || s.contains("进行") || s.contains("执行中") || s.contains("处理中")
+                || s.contains("doing") || s.contains("progress")) return BOARD_RUNNING;
+        return BOARD_PENDING;
+    }
+
+    /** 清洗角色名：去掉空白和会干扰 `@角色名` 解析的符号，限长 */
+    public static String sanitizeRoleLabel(String label) {
+        if (label == null) return "";
+        return clip(label.replaceAll("[\\s:：*@,，;；|｜`\\[\\]【】]+", ""), MAX_ROLE_LABEL_CHARS);
+    }
+
+    /** 角色名正好是某个预设角色的默认名时返回该角色，否则是自定义角色 */
+    public static String roleForLabel(String roleLabel) {
+        for (String r : selectableSpecialistRoles()) {
+            if (!ROLE_CUSTOM.equals(r) && defaultRoleLabel(r).equals(roleLabel)) return r;
+        }
+        return ROLE_CUSTOM;
     }
 
     public static String normalizeThreadMode(String mode) {
@@ -67,7 +127,9 @@ public final class TeamChatModels {
     public static int contextBudgetChars(String mode) {
         String m = normalizeContextMode(mode);
         if (CONTEXT_TURN_ONLY.equals(m)) return 0;
-        return CONTEXT_COMPACT.equals(m) ? 1200 : 2800;
+        if (CONTEXT_COMPACT.equals(m)) return 1200;
+        if (CONTEXT_STANDARD.equals(m)) return 2800;
+        return CONTEXT_FULL.equals(m) ? 48000 : 32000;
     }
 
     public static String[] roomTemplates() {
@@ -299,6 +361,48 @@ public final class TeamChatModels {
         }
     }
 
+    /** 任务板上的一项：总管用 [BOARD] 指令维护，前端据此画实时计划板 */
+    public static final class BoardItem {
+        public String id;
+        public String title;
+        public String ownerLabel;
+        public String status;
+        /** 关联的群消息 id，没有为 0 */
+        public long linkedMessageId;
+
+        public BoardItem(String id, String title, String ownerLabel, String status, long linkedMessageId) {
+            this.id = id != null ? id : "";
+            this.title = clip(title != null ? title.replaceAll("\\s+", " ") : "", MAX_BOARD_TITLE_CHARS);
+            this.ownerLabel = sanitizeRoleLabel(ownerLabel);
+            this.status = normalizeBoardStatus(status);
+            this.linkedMessageId = Math.max(0L, linkedMessageId);
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", id);
+                o.put("title", title);
+                o.put("ownerLabel", ownerLabel);
+                o.put("status", status);
+                o.put("linkedMessageId", linkedMessageId);
+            } catch (Exception ignored) {
+            }
+            return o;
+        }
+
+        public static BoardItem fromJson(JSONObject o) {
+            if (o == null) return null;
+            BoardItem b = new BoardItem(
+                    o.optString("id", ""),
+                    o.optString("title", ""),
+                    o.optString("ownerLabel", ""),
+                    o.optString("status", BOARD_PENDING),
+                    o.optLong("linkedMessageId", 0L));
+            return b.title.isEmpty() ? null : b;
+        }
+    }
+
     /** 一个独立群聊：自己的成员配置、消息、群背景、群记忆板与网页会话绑定 */
     public static final class TeamRoom {
         public long id;
@@ -309,10 +413,19 @@ public final class TeamChatModels {
         public String sharedMemory = "";
         /** 用户手动钉选的关键记忆条目（最多 MAX_PINNED_FACTS 条，最新在后） */
         public final List<String> pinnedFacts = new ArrayList<>();
-        public String contextBudgetMode = CONTEXT_STANDARD;
+        public String contextBudgetMode = CONTEXT_DELTA;
         public String threadIsolationMode = THREAD_PER_ROOM;
         /** accountId -> 本群绑定的网页会话 URL */
         public final Map<Long, String> accountThreadUrls = new LinkedHashMap<>();
+        /** accountId -> 该账号在本群已经看过的最大消息 id（增量同步的游标） */
+        public final Map<Long, Long> accountLastSeenMsgId = new LinkedHashMap<>();
+        /** 总管自主编排：自己决定派谁、分几步、何时收尾 */
+        public boolean autonomousChief = true;
+        /** 一轮里总管最多自主走几步（1..12） */
+        public int maxAutonomousSteps = DEFAULT_AUTONOMOUS_STEPS;
+        /** 允许总管用 [ASSIGN] 给空闲账号临时任命角色 */
+        public boolean allowDynamicRoleAssign = true;
+        public final List<BoardItem> taskBoard = new ArrayList<>();
         public TeamConfig config = new TeamConfig();
         public final List<TeamMessage> messages = new ArrayList<>();
         public long createdAtMs;
@@ -328,6 +441,22 @@ public final class TeamChatModels {
 
         public boolean usesFreshThreads() {
             return THREAD_FRESH_EACH_TASK.equals(threadIsolationMode);
+        }
+
+        /** 本群最新一条消息的 id，没有消息为 0 */
+        public long latestMessageId() {
+            long max = 0L;
+            for (TeamMessage m : messages) max = Math.max(max, m.id);
+            return max;
+        }
+
+        public BoardItem findBoardItem(String title) {
+            String t = clip(title != null ? title.replaceAll("\\s+", " ") : "", MAX_BOARD_TITLE_CHARS);
+            if (t.isEmpty()) return null;
+            for (BoardItem b : taskBoard) {
+                if (b.title.equalsIgnoreCase(t)) return b;
+            }
+            return null;
         }
 
         /** 钉选一条记忆；空白或重复返回 false，超出上限时丢弃最旧的一条 */
@@ -357,6 +486,17 @@ public final class TeamChatModels {
                     urls.put(String.valueOf(e.getKey()), e.getValue());
                 }
                 o.put("accountThreadUrls", urls);
+                JSONObject seen = new JSONObject();
+                for (Map.Entry<Long, Long> e : accountLastSeenMsgId.entrySet()) {
+                    seen.put(String.valueOf(e.getKey()), e.getValue().longValue());
+                }
+                o.put("accountLastSeenMsgId", seen);
+                o.put("autonomousChief", autonomousChief);
+                o.put("maxAutonomousSteps", maxAutonomousSteps);
+                o.put("allowDynamicRoleAssign", allowDynamicRoleAssign);
+                JSONArray board = new JSONArray();
+                for (BoardItem b : taskBoard) board.put(b.toJson());
+                o.put("taskBoard", board);
                 o.put("config", config.toJson());
                 JSONArray arr = new JSONArray();
                 for (TeamMessage m : messages) arr.put(m.toJson());
@@ -379,7 +519,7 @@ public final class TeamChatModels {
             if (pins != null) {
                 for (int i = 0; i < pins.length(); i++) r.addPinnedFact(pins.optString(i, ""));
             }
-            r.contextBudgetMode = normalizeContextMode(o.optString("contextBudgetMode", CONTEXT_STANDARD));
+            r.contextBudgetMode = normalizeContextMode(o.optString("contextBudgetMode", CONTEXT_DELTA));
             r.threadIsolationMode = normalizeThreadMode(o.optString("threadIsolationMode", THREAD_PER_ROOM));
             JSONObject urls = o.optJSONObject("accountThreadUrls");
             if (urls != null) {
@@ -392,6 +532,29 @@ public final class TeamChatModels {
                         if (accId > 0 && !v.trim().isEmpty()) r.accountThreadUrls.put(accId, v.trim());
                     } catch (NumberFormatException ignored) {
                     }
+                }
+            }
+            JSONObject seen = o.optJSONObject("accountLastSeenMsgId");
+            if (seen != null) {
+                Iterator<String> it = seen.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    try {
+                        long accId = Long.parseLong(k);
+                        long msgId = seen.optLong(k, 0L);
+                        if (accId > 0 && msgId > 0) r.accountLastSeenMsgId.put(accId, msgId);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            r.autonomousChief = o.optBoolean("autonomousChief", true);
+            r.maxAutonomousSteps = clampAutonomousSteps(o.optInt("maxAutonomousSteps", DEFAULT_AUTONOMOUS_STEPS));
+            r.allowDynamicRoleAssign = o.optBoolean("allowDynamicRoleAssign", true);
+            JSONArray board = o.optJSONArray("taskBoard");
+            if (board != null) {
+                for (int i = 0; i < board.length() && r.taskBoard.size() < MAX_BOARD_ITEMS; i++) {
+                    BoardItem b = BoardItem.fromJson(board.optJSONObject(i));
+                    if (b != null) r.taskBoard.add(b);
                 }
             }
             r.config = TeamConfig.fromJson(o.optJSONObject("config"));
@@ -426,7 +589,7 @@ public final class TeamChatModels {
             case TEMPLATE_DEV:
                 room.brief = "本群用于研发攻坚：先定方案再动手，产出必须可运行、可验证；"
                         + "涉及删除数据、发布上线等不可逆操作必须先请用户批准。";
-                room.contextBudgetMode = CONTEXT_STANDARD;
+                room.contextBudgetMode = CONTEXT_DELTA;
                 room.threadIsolationMode = THREAD_PER_ROOM;
                 cfg.enforceHandoffContract = true;
                 cfg.enableReviewerRound = true;
@@ -441,7 +604,7 @@ public final class TeamChatModels {
             case TEMPLATE_RESEARCH_WRITE:
                 room.brief = "本群用于调研写作：先查证事实再成文，关键结论必须有来源；"
                         + "拿不准的内容标注「待核实」，不要编造。";
-                room.contextBudgetMode = CONTEXT_STANDARD;
+                room.contextBudgetMode = CONTEXT_DELTA;
                 room.threadIsolationMode = THREAD_PER_ROOM;
                 cfg.enforceHandoffContract = true;
                 cfg.enableReviewerRound = true;
@@ -462,7 +625,7 @@ public final class TeamChatModels {
                 specs = null;
                 break;
             default:
-                room.contextBudgetMode = CONTEXT_COMPACT;
+                room.contextBudgetMode = CONTEXT_DELTA;
                 room.threadIsolationMode = THREAD_PER_ROOM;
                 specs = new String[0][];
                 break;
