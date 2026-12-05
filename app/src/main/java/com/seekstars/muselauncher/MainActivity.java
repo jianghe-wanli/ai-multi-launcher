@@ -188,6 +188,9 @@ public class MainActivity extends AppCompatActivity {
     private TextView proxyNodesBadge;
     private NodePoolStore nodePool;
     private Dialog nodePoolDialog;
+    private View btnBackup;
+    private ImageView backupIcon;
+    private TextView backupTitle;
     private View btnGlobalSettings;
     private ImageView globalSettingsIcon;
     private TextView globalSettingsTitle;
@@ -381,6 +384,9 @@ public class MainActivity extends AppCompatActivity {
         proxyNodesTitle = findViewById(R.id.proxyNodesTitle);
         proxyNodesBadge = findViewById(R.id.proxyNodesBadge);
         nodePool = new NodePoolStore(this);
+        btnBackup = findViewById(R.id.btnBackup);
+        backupIcon = findViewById(R.id.backupIcon);
+        backupTitle = findViewById(R.id.backupTitle);
         btnGlobalSettings = findViewById(R.id.btnGlobalSettings);
         globalSettingsIcon = findViewById(R.id.globalSettingsIcon);
         globalSettingsTitle = findViewById(R.id.globalSettingsTitle);
@@ -499,6 +505,9 @@ public class MainActivity extends AppCompatActivity {
             btnProxyNodes.setOnClickListener(v -> showNodePoolDialog());
         }
         refreshProxyNodesBadgeUi();
+        if (btnBackup != null) {
+            btnBackup.setOnClickListener(v -> showBackupDialog());
+        }
         if (btnGlobalSettings != null) {
             btnGlobalSettings.setOnClickListener(v -> showGlobalSettingsDialog());
         }
@@ -1301,6 +1310,11 @@ public class MainActivity extends AppCompatActivity {
         if (proxyNodesTitle != null) proxyNodesTitle.setTextColor(textPrimary);
         if (proxyNodesBadge != null) proxyNodesBadge.setTextColor(blue);
         refreshProxyNodesBadgeUi();
+        if (btnBackup != null) {
+            btnBackup.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_card));
+        }
+        if (backupIcon != null) backupIcon.setImageTintList(ColorStateList.valueOf(blue));
+        if (backupTitle != null) backupTitle.setTextColor(textPrimary);
         if (btnGlobalSettings != null) {
             btnGlobalSettings.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_card));
         }
@@ -1364,6 +1378,7 @@ public class MainActivity extends AppCompatActivity {
             WebView wv = entry.getValue();
             if (wv == null) continue;
             wv.setBackgroundColor(chatBg);
+            wv.invalidate();
             try {
                 wv.dispatchConfigurationChanged(cfg);
             } catch (Exception ignored) {
@@ -1502,6 +1517,12 @@ public class MainActivity extends AppCompatActivity {
 
     // ---------- WebView（每账号独立实例） ----------
 
+    /** WebView 底色跟随当前主题表面色，页面首帧绘制前不露白（夜间模式切换账号不闪白） */
+    private void applyWebViewSurfaceColor(WebView wv) {
+        if (wv == null) return;
+        wv.setBackgroundColor(ContextCompat.getColor(themedContext(), R.color.chat_bg));
+    }
+
     private WebView getOrCreateWebView(final Account a) {
         WebView wv = webViews.get(a.id);
         if (wv != null) return wv;
@@ -1509,7 +1530,7 @@ public class MainActivity extends AppCompatActivity {
         wv = new WebView(this);
         wv.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        wv.setBackgroundColor(ContextCompat.getColor(themedContext(), R.color.chat_bg));
+        applyWebViewSurfaceColor(wv);
 
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
@@ -1759,6 +1780,7 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
         final WebView child = new WebView(this);
+        applyWebViewSurfaceColor(child);
         WebSettings cs = child.getSettings();
         cs.setJavaScriptEnabled(true);
         try {
@@ -3582,6 +3604,284 @@ public class MainActivity extends AppCompatActivity {
         toast(getString(R.string.toast_created, a.name));
     }
 
+    /** 清理该账号 WebView 的 HTTP 缓存；不动 Cookie 与站点存储，登录状态保留 */
+    private void clearAccountCache(Account a) {
+        if (a == null) return;
+        if (webViews.get(a.id) == null && !switchTo(a.id, true)) return;
+        WebView wv = webViews.get(a.id);
+        if (wv == null) return;
+        wv.clearCache(true);
+        toast(getString(R.string.toast_cache_cleared_fmt, a.name));
+    }
+
+    // ---------- 配置备份与恢复 ----------
+
+    private void showBackupDialog() {
+        if (store == null || isFinishing() || isDestroyed()) return;
+        Context tc = themedContext();
+        int textPrimary = ContextCompat.getColor(tc, R.color.text_primary);
+        int textMuted = ContextCompat.getColor(tc, R.color.text_muted);
+        int textDim = ContextCompat.getColor(tc, R.color.text_dim);
+        int btnGrayText = ContextCompat.getColor(tc, R.color.btn_gray_text);
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = new LinearLayout(tc);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_update_dialog));
+        root.setPadding(dp(16), dp(16), dp(16), dp(14));
+        root.setFocusableInTouchMode(true);
+
+        TextView title = new TextView(tc);
+        title.setText(R.string.backup_dialog_title);
+        title.setTextColor(textPrimary);
+        title.setTextSize(16.5f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(title);
+
+        TextView desc = new TextView(tc);
+        desc.setText(R.string.backup_dialog_desc);
+        desc.setTextColor(textMuted);
+        desc.setTextSize(12f);
+        desc.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLp.topMargin = dp(6);
+        root.addView(desc, dLp);
+
+        root.addView(makeBackupSectionLabel(tc, R.string.backup_section_export, textDim));
+        LinearLayout exportRow = new LinearLayout(tc);
+        exportRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(exportRow);
+        TextView btnExport = makeDialogChipBtn(tc, getString(R.string.backup_btn_export), true, btnGrayText);
+        TextView btnShare = makeDialogChipBtn(tc, getString(R.string.backup_btn_share), false, btnGrayText);
+        addWeightedBtn(exportRow, btnExport, 0);
+        addWeightedBtn(exportRow, btnShare, dp(6));
+
+        TextView exportStatus = makeBackupStatus(tc, textMuted);
+        root.addView(exportStatus);
+
+        LinearLayout importHead = new LinearLayout(tc);
+        importHead.setOrientation(LinearLayout.HORIZONTAL);
+        importHead.setGravity(Gravity.BOTTOM);
+        importHead.addView(makeBackupSectionLabel(tc, R.string.backup_section_import, textDim),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnPaste = makePastePill(tc);
+        importHead.addView(btnPaste);
+        root.addView(importHead);
+
+        EditText input = new EditText(tc);
+        input.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_input));
+        input.setHint(R.string.backup_import_hint);
+        input.setHintTextColor(textDim);
+        input.setTextColor(textPrimary);
+        input.setTextSize(12f);
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMinLines(3);
+        input.setMaxLines(6);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setPadding(dp(10), dp(9), dp(10), dp(9));
+        LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inLp.topMargin = dp(6);
+        root.addView(input, inLp);
+
+        TextView importStatus = makeBackupStatus(tc, textMuted);
+        root.addView(importStatus);
+
+        TextView btnImport = makeDialogChipBtn(tc, getString(R.string.backup_btn_import), true, btnGrayText);
+        LinearLayout.LayoutParams biLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        biLp.topMargin = dp(8);
+        root.addView(btnImport, biLp);
+
+        btnExport.setOnClickListener(v -> {
+            haptic(v);
+            List<Account> accounts = new ArrayList<>(store.all());
+            List<TeamChatModels.TeamRoom> rooms = backupRooms();
+            String json = BackupManager.exportJson(accounts, rooms);
+            boolean copied = false;
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Muse backup", json));
+                    copied = true;
+                }
+            } catch (Exception ignored) {
+            }
+            exportStatus.setText(copied
+                    ? getString(R.string.backup_export_done_fmt, accounts.size(), rooms.size())
+                    : getString(R.string.backup_export_failed));
+            exportStatus.setVisibility(View.VISIBLE);
+        });
+        btnShare.setOnClickListener(v -> {
+            haptic(v);
+            shareBackupJson(BackupManager.exportJson(new ArrayList<>(store.all()), backupRooms()));
+        });
+        btnPaste.setOnClickListener(v -> {
+            String clip = readClipboardText();
+            if (clip.isEmpty()) {
+                toast(getString(R.string.toast_clipboard_empty));
+                return;
+            }
+            haptic(v);
+            input.setText(clip);
+            input.setSelection(input.getText().length());
+        });
+
+        // 二次点按确认：第一次解析并说明将发生什么，第二次才真正写入；期间改动输入则重新确认
+        final BackupManager.BackupPayload[] pending = {null};
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence cs, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence cs, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                if (pending[0] == null) return;
+                pending[0] = null;
+                btnImport.setText(R.string.backup_btn_import);
+                importStatus.setVisibility(View.GONE);
+            }
+        });
+        btnImport.setOnClickListener(v -> {
+            haptic(v);
+            if (pending[0] != null) {
+                BackupManager.BackupPayload payload = pending[0];
+                pending[0] = null;
+                if (applyBackup(payload)) {
+                    dialog.dismiss();
+                    toast(getString(R.string.backup_import_done_fmt,
+                            payload.accounts.size(), payload.rooms.size()));
+                } else {
+                    btnImport.setText(R.string.backup_btn_import);
+                    importStatus.setTextColor(LATENCY_RED);
+                    importStatus.setText(R.string.backup_import_save_failed);
+                    importStatus.setVisibility(View.VISIBLE);
+                }
+                return;
+            }
+            BackupManager.BackupPayload payload = BackupManager.importJson(input.getText().toString());
+            importStatus.setVisibility(View.VISIBLE);
+            if (!payload.isValid() || payload.isEmpty()) {
+                importStatus.setTextColor(LATENCY_RED);
+                importStatus.setText(backupErrorText(payload));
+                return;
+            }
+            pending[0] = payload;
+            importStatus.setTextColor(textMuted);
+            importStatus.setText(getString(R.string.backup_import_confirm_fmt,
+                    payload.accounts.size(), payload.rooms.size()));
+            btnImport.setText(R.string.backup_btn_import_confirm);
+        });
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(tc);
+        scroll.addView(root);
+        dialog.setContentView(scroll);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int maxW = Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(380));
+            dialog.getWindow().setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dialog.getWindow().setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        dialog.show();
+    }
+
+    private TextView makeBackupSectionLabel(Context tc, int textRes, int color) {
+        TextView tv = new TextView(tc);
+        tv.setText(textRes);
+        tv.setTextColor(color);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(14), 0, dp(6));
+        return tv;
+    }
+
+    private TextView makeBackupStatus(Context tc, int color) {
+        TextView tv = new TextView(tc);
+        tv.setTextColor(color);
+        tv.setTextSize(12f);
+        tv.setLineSpacing(dp(2), 1f);
+        tv.setPadding(0, dp(7), 0, 0);
+        tv.setVisibility(View.GONE);
+        return tv;
+    }
+
+    private List<TeamChatModels.TeamRoom> backupRooms() {
+        return teamChatStore != null
+                ? teamChatStore.listRooms() : new ArrayList<TeamChatModels.TeamRoom>();
+    }
+
+    private String backupErrorText(BackupManager.BackupPayload payload) {
+        if (payload.isValid()) return getString(R.string.backup_error_nothing);
+        if (BackupManager.ERROR_EMPTY.equals(payload.error)) return getString(R.string.backup_error_empty);
+        if (BackupManager.ERROR_WRONG_FORMAT.equals(payload.error)) return getString(R.string.backup_error_format);
+        if (BackupManager.ERROR_UNSUPPORTED_VERSION.equals(payload.error)) {
+            return getString(R.string.backup_error_version);
+        }
+        return getString(R.string.backup_error_invalid);
+    }
+
+    private void shareBackupJson(String json) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.backup_share_title));
+            send.putExtra(Intent.EXTRA_TEXT, json);
+            startActivity(Intent.createChooser(send, getString(R.string.backup_share_title)));
+        } catch (Exception e) {
+            toast(getString(R.string.backup_export_failed));
+        }
+    }
+
+    /** 合并写入备份：账号按「名称 + 网址」对上的更新、其余新增；群按名称对上的更新、其余新建。 */
+    private boolean applyBackup(BackupManager.BackupPayload payload) {
+        boolean wasEmpty = store.all().isEmpty();
+        Map<Long, Long> idMap = store.mergeImported(payload.accounts);
+        if (idMap == null) return false;
+        if (teamChatStore != null) {
+            List<Account> accounts = store.all();
+            for (TeamChatModels.TeamRoom in : payload.rooms) {
+                TeamChatModels.TeamRoom target = null;
+                for (TeamChatModels.TeamRoom ex : teamChatStore.listRooms()) {
+                    if (ex.name.equals(in.name)) {
+                        target = ex;
+                        break;
+                    }
+                }
+                if (target == null) {
+                    target = teamChatStore.createRoom(
+                            in.name, TeamChatModels.TEMPLATE_BLANK, null, accounts);
+                }
+                long roomId = target.id;
+                teamChatStore.updateRoomBriefAndMemory(roomId, in.brief, in.sharedMemory);
+                teamChatStore.updateRoomContextSettings(
+                        roomId, in.contextBudgetMode, in.threadIsolationMode);
+                teamChatStore.updateAutonomousSettings(
+                        roomId, in.autonomousChief, in.maxAutonomousSteps, in.allowDynamicRoleAssign);
+                teamChatStore.clearPinnedFacts(roomId);
+                for (String fact : in.pinnedFacts) teamChatStore.pinMessageToMemory(roomId, fact);
+                teamChatStore.saveRoomConfig(roomId, BackupManager.remapConfig(in.config, idMap));
+            }
+        }
+        renderAccounts();
+        refreshTeamChatBadgeUi();
+        refreshLogged(true);
+        long cur = store.getCurrentId();
+        if (wasEmpty && cur >= 0) switchTo(cur, true);
+        return true;
+    }
+
     private void showAddAccountDialog() {
         if (isFinishing() || isDestroyed()) return;
         Context tc = themedContext();
@@ -3884,6 +4184,7 @@ public class MainActivity extends AppCompatActivity {
         }
 
         boolean changed = currentWebView != target;
+        applyWebViewSurfaceColor(target);
         target.animate().cancel();
         target.setVisibility(View.VISIBLE);
         target.onResume();
@@ -4671,6 +4972,17 @@ public class MainActivity extends AppCompatActivity {
         return ContextCompat.getColor(tc, R.color.green);
     }
 
+    static final int DRAWER_LATENCY_FAST_MS = 300;
+    static final int DRAWER_LATENCY_SLOW_MS = 800;
+
+    /** 侧栏账号行的节点状态色：<300ms 绿，300–800ms 琥珀，超时/不可达/更慢红，未测速灰 */
+    static int nodeStatusColor(Context tc, ProxyNode node) {
+        if (node == null || node.isUntested()) return ContextCompat.getColor(tc, R.color.dot_off);
+        if (!node.isAlive() || node.delayMs > DRAWER_LATENCY_SLOW_MS) return LATENCY_RED;
+        if (node.delayMs >= DRAWER_LATENCY_FAST_MS) return LATENCY_AMBER;
+        return ContextCompat.getColor(tc, R.color.green);
+    }
+
     static String latencyText(Context tc, int delayMs) {
         return delayMs > 0 ? delayMs + "ms" : tc.getString(R.string.nodes_delay_timeout);
     }
@@ -5259,9 +5571,14 @@ public class MainActivity extends AppCompatActivity {
                     showQuickNodePicker(a);
                 }));
         root.addView(makeSheetItem(tc, 0, "\u21BB",
-                getString(R.string.quick_reload), colorIcon, colorText, v -> {
+                getString(R.string.quick_reload_page), colorIcon, colorText, v -> {
                     sheet.dismiss();
                     reloadAccountPage(a);
+                }));
+        root.addView(makeSheetItem(tc, R.drawable.ic_trash, null,
+                getString(R.string.quick_clear_cache), colorIcon, colorText, v -> {
+                    sheet.dismiss();
+                    clearAccountCache(a);
                 }));
         root.addView(makeSheetItem(tc, R.drawable.ic_settings, null,
                 getString(R.string.cd_config), colorIcon, colorText, v -> {
@@ -5357,11 +5674,12 @@ public class MainActivity extends AppCompatActivity {
         sb.setSpan(new ForegroundColorSpan(ContextCompat.getColor(tc,
                         a.logged ? R.color.green : R.color.dot_off)),
                 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        if (node != null && node.delayMs >= 0) {
+        if (node != null) {
             sb.append("  ");
             int from = sb.length();
-            sb.append(latencyText(tc, node.delayMs));
-            sb.setSpan(new PillSpan(latencyColor(tc, node.delayMs), dp(5), dp(7)),
+            sb.append(node.isUntested()
+                    ? getString(R.string.drawer_node_untested) : latencyText(tc, node.delayMs));
+            sb.setSpan(new PillSpan(nodeStatusColor(tc, node), dp(5), dp(7)),
                     from, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return sb;

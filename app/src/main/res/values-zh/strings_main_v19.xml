@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_entry_title">备份与恢复</string>
+    <string name="backup_dialog_title">备份与恢复</string>
+    <string name="backup_dialog_desc">备份账号设定和群聊设定。代理密码、订阅链接、登录状态和聊天消息不会被导出。</string>
+    <string name="backup_section_export">导出</string>
+    <string name="backup_section_import">导入</string>
+    <string name="backup_btn_export">导出配置</string>
+    <string name="backup_btn_share">分享…</string>
+    <string name="backup_btn_import">导入配置</string>
+    <string name="backup_btn_import_confirm">确认导入</string>
+    <string name="backup_share_title">分享配置备份</string>
+    <string name="backup_import_hint">在这里粘贴备份 JSON</string>
+    <string name="backup_export_done_fmt">已复制到剪贴板：%1$d 个账号，%2$d 个群</string>
+    <string name="backup_export_failed">复制到剪贴板失败，请改用分享</string>
+    <string name="backup_import_confirm_fmt">识别到 %1$d 个账号、%2$d 个群。名称和网址都相同的账号、同名的群会被更新，其余新增，不会删除任何现有内容。再点一次确认。</string>
+    <string name="backup_import_done_fmt">已导入 %1$d 个账号、%2$d 个群</string>
+    <string name="backup_import_save_failed">导入失败：保存出错，未做任何修改</string>
+    <string name="backup_error_empty">请先粘贴备份 JSON</string>
+    <string name="backup_error_invalid">不是合法的 JSON</string>
+    <string name="backup_error_format">这不是本应用导出的备份</string>
+    <string name="backup_error_version">这份备份来自更新的版本，请先升级应用</string>
+    <string name="backup_error_nothing">备份里没有账号或群</string>
+    <string name="drawer_node_untested">未测速</string>
+    <string name="quick_clear_cache">清理当前号缓存</string>
+    <string name="quick_reload_page">重载页面</string>
+    <string name="toast_cache_cleared_fmt">已清理「%s」的缓存，登录状态保留</string>
+</resources>

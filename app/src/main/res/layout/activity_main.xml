@@ -932,6 +932,43 @@
                     android:visibility="gone" />
             </LinearLayout>
 
+            <!-- 配置备份与恢复入口 -->
+            <LinearLayout
+                android:id="@+id/btnBackup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="12dp"
+                android:layout_marginRight="12dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:minHeight="46dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp">
+
+                <ImageView
+                    android:id="@+id/backupIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_copy"
+                    app:tint="@color/blue" />
+
+                <TextView
+                    android:id="@+id/backupTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:text="@string/backup_entry_title"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
             <!-- 全局设置统一入口（收纳主题、自动审批分级、下载目录与版本更新） -->
             <LinearLayout
                 android:id="@+id/btnGlobalSettings"
