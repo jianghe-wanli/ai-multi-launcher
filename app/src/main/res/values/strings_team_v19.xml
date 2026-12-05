@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_v19_elapsed_fmt">%1$s · %2$s</string>
+    <string name="team_v19_scroll_bottom">↓ Back to bottom</string>
+    <string name="team_v19_export">Export</string>
+    <string name="team_v19_export_chooser">Export conversation</string>
+    <string name="team_v19_export_empty">Nothing to export in this room yet</string>
+    <string name="team_v19_export_copied">Markdown copied to clipboard</string>
+    <string name="team_v19_export_meta_fmt">Exported %1$s · %2$d messages</string>
+    <string name="team_v19_export_board_heading">Task board</string>
+    <string name="team_v19_export_chat_heading">Conversation</string>
+    <string name="team_v19_export_system">System</string>
+</resources>
