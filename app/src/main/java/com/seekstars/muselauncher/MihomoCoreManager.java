@@ -54,7 +54,8 @@ public final class MihomoCoreManager {
     private static final int CONTROLLER_PORT = 19090;
     private static final int LISTENER_BASE_PORT = 18100;
     private static final int MAX_LISTENERS = 64;
-    private static final String DELAY_TEST_URL = "https://www.gstatic.com/generate_204";
+    /** 与 FlClash / Clash Meta 一致使用 HTTP 204，避免额外远端 TLS 握手拉高测速延迟 */
+    static final String DELAY_TEST_URL = "http://www.gstatic.com/generate_204";
 
     private static final int LOG_CAPACITY = 30;
     private static final int LOG_LINE_MAX = 400;
@@ -323,6 +324,8 @@ public final class MihomoCoreManager {
         sb.append("mode: rule\n");
         sb.append("log-level: warning\n");
         sb.append("ipv6: false\n");
+        sb.append("unified-delay: true\n");
+        sb.append("tcp-concurrent: true\n");
         sb.append("external-controller: 127.0.0.1:").append(CONTROLLER_PORT).append('\n');
         sb.append("geodata-mode: false\n");
         sb.append("dns:\n");
@@ -333,10 +336,15 @@ public final class MihomoCoreManager {
         sb.append("    - 223.5.5.5\n");
         sb.append("    - 119.29.29.29\n");
         sb.append("    - 8.8.8.8\n");
+        sb.append("  proxy-server-nameserver:\n");
+        sb.append("    - 223.5.5.5\n");
+        sb.append("    - 119.29.29.29\n");
+        sb.append("    - 8.8.8.8\n");
         sb.append("  nameserver:\n");
+        sb.append("    - 223.5.5.5\n");
+        sb.append("    - 119.29.29.29\n");
         sb.append("    - https://dns.alidns.com/dns-query\n");
         sb.append("    - https://doh.pub/dns-query\n");
-        sb.append("    - 223.5.5.5\n");
         sb.append("proxies:\n");
         Set<String> names = new HashSet<>();
         for (ProxyNode n : emittedNodes(allNodes)) {
@@ -623,11 +631,18 @@ public final class MihomoCoreManager {
             Context ctx, List<ProxyNode> nodes, List<Account> accounts, NodePoolStore poolStore) {
         final Map<String, Integer> results = new LinkedHashMap<>();
         if (nodes == null || nodes.isEmpty()) return results;
-        for (ProxyNode n : nodes) results.put(n.name, 0);
+        List<String> toTest = new ArrayList<>();
+        for (ProxyNode n : nodes) {
+            results.put(n.name, 0);
+            if (!n.isInfoNode()) toTest.add(n.name);
+        }
+        if (toTest.isEmpty()) {
+            toTest.addAll(results.keySet());
+        }
         if (!syncAndEnsureRunning(ctx, nodes, accounts, poolStore)) return results;
 
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(DELAY_POOL_SIZE, results.size()));
-        for (final String name : new ArrayList<>(results.keySet())) {
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(DELAY_POOL_SIZE, toTest.size()));
+        for (final String name : toTest) {
             pool.execute(() -> {
                 int delay = queryNodeDelay(name);
                 synchronized (results) {

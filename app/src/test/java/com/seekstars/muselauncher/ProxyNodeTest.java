@@ -1562,4 +1562,14 @@ public class ProxyNodeTest {
             map.putAll(values);
         }
     }
+
+    @Test
+    public void buildConfigYamlEnablesUnifiedDelayAndHttp204Url() {
+        List<ProxyNode> nodes = ProxyNodeParser.parse("trojan://p@a.example.com:443#SG-01\n");
+        String yaml = MihomoCoreManager.buildConfigYaml(nodes, new LinkedHashMap<String, Integer>());
+        assertTrue(yaml.contains("unified-delay: true"));
+        assertTrue(yaml.contains("tcp-concurrent: true"));
+        assertTrue(yaml.contains("proxy-server-nameserver:"));
+        assertEquals("http://www.gstatic.com/generate_204", MihomoCoreManager.DELAY_TEST_URL);
+    }
 }
