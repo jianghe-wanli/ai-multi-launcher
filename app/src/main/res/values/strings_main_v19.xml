@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_entry_title">Backup &amp; restore</string>
+    <string name="backup_dialog_title">Backup &amp; restore</string>
+    <string name="backup_dialog_desc">Backs up account settings and team room setups. Proxy passwords, subscription links, logins and chat messages are never exported.</string>
+    <string name="backup_section_export">Export</string>
+    <string name="backup_section_import">Import</string>
+    <string name="backup_btn_export">Export config</string>
+    <string name="backup_btn_share">Share…</string>
+    <string name="backup_btn_import">Import config</string>
+    <string name="backup_btn_import_confirm">Confirm import</string>
+    <string name="backup_share_title">Share config backup</string>
+    <string name="backup_import_hint">Paste the backup JSON here</string>
+    <string name="backup_export_done_fmt">Copied to clipboard: %1$d accounts, %2$d team rooms</string>
+    <string name="backup_export_failed">Could not copy to clipboard. Use Share instead</string>
+    <string name="backup_import_confirm_fmt">Found %1$d accounts and %2$d team rooms. Accounts with the same name and URL and rooms with the same name are updated, the rest are added. Nothing is deleted. Tap again to confirm.</string>
+    <string name="backup_import_done_fmt">Imported %1$d accounts and %2$d team rooms</string>
+    <string name="backup_import_save_failed">Import failed: could not save. Nothing was changed</string>
+    <string name="backup_error_empty">Paste the backup JSON first</string>
+    <string name="backup_error_invalid">This is not valid JSON</string>
+    <string name="backup_error_format">This is not a backup made by this app</string>
+    <string name="backup_error_version">This backup was made by a newer version. Update the app first</string>
+    <string name="backup_error_nothing">The backup has no accounts or team rooms</string>
+    <string name="drawer_node_untested">Untested</string>
+    <string name="quick_clear_cache">Clear this account\'s cache</string>
+    <string name="quick_reload_page">Reload page</string>
+    <string name="toast_cache_cleared_fmt">Cleared cache for “%s”. Login is kept</string>
+</resources>

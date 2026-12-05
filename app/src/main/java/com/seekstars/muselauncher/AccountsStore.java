@@ -198,6 +198,46 @@ public class AccountsStore {
         return save();
     }
 
+    /**
+     * 合并导入的账号（备份恢复）：名称与网址都相同的视为同一账号并更新其设定，其余作为新账号追加。
+     * 导入的代理不含凭据：本机代理去掉凭据后与之相同时保留本机原值，避免恢复时抹掉密码。
+     *
+     * @return 备份里的账号 id -> 本机账号 id；保存失败返回 null（内存状态已回滚到磁盘）
+     */
+    public synchronized Map<Long, Long> mergeImported(List<Account> incoming) {
+        Map<Long, Long> idMap = new java.util.LinkedHashMap<>();
+        if (incoming == null || incoming.isEmpty()) return idMap;
+        for (Account in : incoming) {
+            if (in == null || in.name == null || in.name.trim().isEmpty()) continue;
+            String name = in.name.trim();
+            if (name.length() > 16) name = name.substring(0, 16);
+            Account target = null;
+            for (Account ex : accounts) {
+                if (name.equals(ex.name) && in.effectiveUrl().equals(ex.effectiveUrl())
+                        && !idMap.containsValue(ex.id)) {
+                    target = ex;
+                    break;
+                }
+            }
+            if (target == null) {
+                target = new Account(nextId++, name);
+                accounts.add(target);
+                target.proxy = in.proxy != null ? in.proxy : "";
+            } else if (!BackupManager.sanitizeProxy(target.proxy).equals(in.proxy != null ? in.proxy : "")) {
+                target.proxy = in.proxy != null ? in.proxy : "";
+            }
+            target.siteId = in.siteId;
+            target.url = in.effectiveUrl();
+            if (in.avatar != null && !in.avatar.isEmpty()) target.avatar = in.avatar;
+            target.nodeMode = in.nodeMode != null ? in.nodeMode : Account.NODE_MODE_PROXY;
+            target.nodeName = in.nodeName != null ? in.nodeName : "";
+            target.tags = new ArrayList<>(in.tags != null ? in.tags : new ArrayList<String>());
+            idMap.put(in.id, target.id);
+        }
+        if (currentId < 0 && !accounts.isEmpty()) currentId = accounts.get(0).id;
+        return save() ? idMap : null;
+    }
+
     public synchronized void setCurrent(long id) {
         if (currentId == id) return; // 无变化不写盘
         currentId = id;
