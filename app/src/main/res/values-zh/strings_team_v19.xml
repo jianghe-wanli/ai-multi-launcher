@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_v19_elapsed_fmt">%1$s · %2$s</string>
+    <string name="team_v19_scroll_bottom">↓ 回到底部</string>
+    <string name="team_v19_export">导出</string>
+    <string name="team_v19_export_chooser">导出群聊记录</string>
+    <string name="team_v19_export_empty">这个群还没有可导出的内容</string>
+    <string name="team_v19_export_copied">已复制 Markdown 到剪贴板</string>
+    <string name="team_v19_export_meta_fmt">导出于 %1$s · 共 %2$d 条消息</string>
+    <string name="team_v19_export_board_heading">任务看板</string>
+    <string name="team_v19_export_chat_heading">对话</string>
+    <string name="team_v19_export_system">系统</string>
+</resources>

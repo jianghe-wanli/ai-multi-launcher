@@ -307,6 +307,17 @@
         android:paddingBottom="9dp"
         android:visibility="gone">
 
+        <ProgressBar
+            android:id="@+id/teamProgressLine"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:layout_marginEnd="2dp"
+            android:layout_marginBottom="7dp"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/blue"
+            android:progressTint="@color/blue" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -408,24 +419,46 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 群聊消息流 -->
-    <ScrollView
-        android:id="@+id/teamMsgScroll"
+    <!-- 群聊消息流 + 「回到底部」浮动按钮 -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:paddingStart="12dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="12dp">
+        android:layout_weight="1">
 
-        <LinearLayout
-            android:id="@+id/teamMsgList"
+        <ScrollView
+            android:id="@+id/teamMsgScroll"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
-    </ScrollView>
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingStart="12dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="12dp">
+
+            <LinearLayout
+                android:id="@+id/teamMsgList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+
+        <TextView
+            android:id="@+id/btnScrollBottom"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_pill_btn_primary"
+            android:elevation="4dp"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/team_v19_scroll_bottom"
+            android:textColor="@color/on_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
 
     <!-- 底部输入与模式栏 -->
     <LinearLayout
@@ -501,9 +534,14 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_input"
                 android:hint="@string/team_input_hint_chief"
+                android:gravity="center_vertical|start"
+                android:importantForAutofill="no"
                 android:inputType="textMultiLine|textCapSentences"
-                android:maxLines="4"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="5"
                 android:minHeight="42dp"
+                android:overScrollMode="ifContentScrolls"
+                android:scrollbars="vertical"
                 android:paddingStart="12dp"
                 android:paddingTop="10dp"
                 android:paddingEnd="12dp"

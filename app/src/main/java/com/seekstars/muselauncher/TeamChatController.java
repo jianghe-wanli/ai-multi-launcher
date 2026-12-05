@@ -6,11 +6,13 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
@@ -19,6 +21,7 @@ import android.view.Window;
 import android.webkit.WebView;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -128,6 +131,7 @@ final class TeamChatController {
     private static final long READY_TIMEOUT_MS = 15_000L;
     /** 发起跳转后，这段时间内仍停在旧地址的「就绪」不算数 */
     private static final long NAV_GRACE_MS = 5_000L;
+    private static final int MAX_SHARE_CHARS = 100_000;
 
     private final Activity activity;
     private final Host host;
@@ -149,6 +153,7 @@ final class TeamChatController {
     private final LinearLayout memberStrip;
     private final View statusBanner;
     private final ProgressBar statusProgress;
+    private final ProgressBar statusProgressLine;
     private final TextView statusText;
     private final TextView btnActionPrimary;
     private final TextView btnActionSecondary;
@@ -171,6 +176,7 @@ final class TeamChatController {
     private final TextView btnAskStop;
     private final ScrollView msgScroll;
     private final LinearLayout msgList;
+    private final TextView btnScrollBottom;
     private final TextView btnModeChief;
     private final TextView btnModeDirect;
     private final TextView handoffHint;
@@ -187,6 +193,26 @@ final class TeamChatController {
     private boolean boardCollapsed = false;
     /** 消息 id -> 时间线里的视图，任务看板点选时滚动定位用 */
     private final Map<Long, View> msgViews = new HashMap<>();
+    /** 正在跑的调度所属的群，没有为 -1 */
+    private long activeRunRoomId = -1L;
+    /** 当前这一步的状态条文案和开始时刻（elapsedRealtime），用来显示已用时长 */
+    private String stepBannerText = null;
+    private long stepStartMs = 0L;
+    /** 看板条目 id -> 转为进行中的时刻 */
+    private final Map<String, Long> boardRunningSince = new HashMap<>();
+    /** 看板里当前显示的进行中胶囊：条目 id -> 胶囊 */
+    private final Map<String, TextView> boardRunningPills = new HashMap<>();
+    private boolean scrollBottomShown = false;
+    private boolean forceScrollBottom = true;
+    private long renderedRoomId = -1L;
+    private final Runnable elapsedTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!running || activity.isFinishing() || activity.isDestroyed()) return;
+            updateElapsedLabels();
+            main.postDelayed(this, 1000L);
+        }
+    };
 
     TeamChatController(Activity activity, View root, Host host, TeamChatStore store) {
         this.activity = activity;
@@ -208,6 +234,7 @@ final class TeamChatController {
         this.memberStrip = root.findViewById(R.id.teamMemberStrip);
         this.statusBanner = root.findViewById(R.id.teamStatusBanner);
         this.statusProgress = root.findViewById(R.id.teamProgress);
+        this.statusProgressLine = root.findViewById(R.id.teamProgressLine);
         this.statusText = root.findViewById(R.id.teamStatusText);
         this.btnActionPrimary = root.findViewById(R.id.btnTeamActionPrimary);
         this.btnActionSecondary = root.findViewById(R.id.btnTeamActionSecondary);
@@ -230,6 +257,7 @@ final class TeamChatController {
         this.btnAskStop = root.findViewById(R.id.btnTeamAskStop);
         this.msgScroll = root.findViewById(R.id.teamMsgScroll);
         this.msgList = root.findViewById(R.id.teamMsgList);
+        this.btnScrollBottom = root.findViewById(R.id.btnScrollBottom);
         this.btnModeChief = root.findViewById(R.id.btnTeamModeOrchestrate);
         this.btnModeDirect = root.findViewById(R.id.btnTeamModeDirect);
         this.handoffHint = root.findViewById(R.id.teamHandoffHint);
@@ -254,6 +282,12 @@ final class TeamChatController {
             renderBoard();
         });
         askQuestion.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        inputView.setHorizontallyScrolling(false);
+        inputView.setMaxLines(5);
+        btnScrollBottom.setOnClickListener(v -> scrollToBottom(true));
+        msgScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateScrollBottomButton());
+        msgScroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScrollBottomButton());
+        msgList.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateScrollBottomButton());
         applyTheme();
     }
 
@@ -284,6 +318,12 @@ final class TeamChatController {
         btnSetup.setTextColor(accentText);
         statusBanner.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_card));
         statusText.setTextColor(textPrimary);
+        android.content.res.ColorStateList lineTint = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(tc, R.color.blue));
+        statusProgressLine.setIndeterminateTintList(lineTint);
+        statusProgressLine.setProgressTintList(lineTint);
+        btnScrollBottom.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_pill_btn_primary));
+        btnScrollBottom.setTextColor(onPrimary);
         btnActionPrimary.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_pill_btn_primary));
         btnActionPrimary.setTextColor(onPrimary);
         btnActionSecondary.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_pill_btn_muted));
@@ -331,6 +371,7 @@ final class TeamChatController {
 
     void open() {
         if (overlay == null) return;
+        forceScrollBottom = true;
         store.ensureConfigForAccounts(host.getAccounts());
         overlay.setVisibility(View.VISIBLE);
         applyTheme();
@@ -416,6 +457,8 @@ final class TeamChatController {
                 ? new ArrayList<>(room.taskBoard) : new ArrayList<TeamChatModels.BoardItem>();
         if (items.isEmpty()) {
             boardContainer.setVisibility(View.GONE);
+            boardRunningPills.clear();
+            boardRunningSince.clear();
             return;
         }
         Context tc = host.themedContext();
@@ -429,12 +472,47 @@ final class TeamChatController {
                 ? R.string.team_board_chevron_closed : R.string.team_board_chevron_open);
         boardScroll.setVisibility(boardCollapsed ? View.GONE : View.VISIBLE);
         boardList.removeAllViews();
+        boardRunningPills.clear();
+        trackBoardRunning(room, items);
         if (boardCollapsed) return;
         for (TeamChatModels.BoardItem b : items) boardList.addView(buildBoardRow(tc, b));
         // 项目多时看板只占 4 行半的高度，其余在看板里滚动，不挤占消息流
         ViewGroup.LayoutParams lp = boardScroll.getLayoutParams();
         lp.height = items.size() > 4 ? dp(138) : ViewGroup.LayoutParams.WRAP_CONTENT;
         boardScroll.setLayoutParams(lp);
+    }
+
+    /** 记下看板条目转为进行中的时刻；只在调度正在跑的那个群里计时 */
+    private void trackBoardRunning(TeamChatModels.TeamRoom room, List<TeamChatModels.BoardItem> items) {
+        if (!running || room == null || room.id != activeRunRoomId) {
+            boardRunningSince.clear();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        Set<String> runningIds = new HashSet<>();
+        for (TeamChatModels.BoardItem b : items) {
+            if (!TeamChatModels.BOARD_RUNNING.equals(b.status)) continue;
+            runningIds.add(b.id);
+            if (!boardRunningSince.containsKey(b.id)) boardRunningSince.put(b.id, now);
+        }
+        boardRunningSince.keySet().retainAll(runningIds);
+    }
+
+    private String withElapsed(String label, long sinceMs) {
+        return activity.getString(R.string.team_v19_elapsed_fmt, label,
+                SimpleMarkdownRenderer.formatElapsed(SystemClock.elapsedRealtime() - sinceMs));
+    }
+
+    /** 每秒刷新状态条和看板进行中条目上的已用时长 */
+    private void updateElapsedLabels() {
+        if (stepBannerText != null && statusBanner.getVisibility() == View.VISIBLE) {
+            statusText.setText(withElapsed(stepBannerText, stepStartMs));
+        }
+        String runningLabel = activity.getString(R.string.team_board_status_running);
+        for (Map.Entry<String, TextView> e : boardRunningPills.entrySet()) {
+            Long since = boardRunningSince.get(e.getKey());
+            if (since != null) e.getValue().setText(withElapsed(runningLabel, since));
+        }
     }
 
     private View buildBoardRow(Context tc, TeamChatModels.BoardItem item) {
@@ -465,7 +543,15 @@ final class TeamChatController {
             label = R.string.team_board_status_pending;
         }
         TextView pill = new TextView(tc);
-        pill.setText(label);
+        Long runningSince = TeamChatModels.BOARD_RUNNING.equals(item.status)
+                ? boardRunningSince.get(item.id) : null;
+        if (runningSince != null) {
+            pill.setText(withElapsed(activity.getString(label), runningSince));
+            pill.setMaxLines(1);
+            boardRunningPills.put(item.id, pill);
+        } else {
+            pill.setText(label);
+        }
         pill.setTextSize(10f);
         pill.setTextColor(ContextCompat.getColor(tc, fg));
         pill.setGravity(Gravity.CENTER);
@@ -599,10 +685,16 @@ final class TeamChatController {
     }
 
     private void renderMessages(Map<Long, Account> accMap) {
+        final long roomId = store.getCurrentRoomId();
+        // 用户往上翻看历史时不被新消息拽回底部；换群或自己刚发言时回到底部
+        final boolean stick = forceScrollBottom || roomId != renderedRoomId
+                || msgViews.isEmpty() || distanceFromBottom() <= dp(140);
+        forceScrollBottom = false;
+        renderedRoomId = roomId;
         msgList.removeAllViews();
         msgViews.clear();
         Context tc = host.themedContext();
-        final long roomId = store.getCurrentRoomId();
+        markdownStyle = null;
         List<TeamChatModels.TeamMessage> msgs = store.listMessages(roomId);
 
         if (msgs.isEmpty()) {
@@ -616,7 +708,60 @@ final class TeamChatController {
             msgViews.put(m.id, view);
             msgList.addView(view);
         }
-        msgScroll.post(() -> msgScroll.fullScroll(View.FOCUS_DOWN));
+        msgScroll.post(() -> {
+            if (stick) scrollToBottom(false);
+            else updateScrollBottomButton();
+        });
+    }
+
+    private int distanceFromBottom() {
+        if (msgScroll.getChildCount() == 0) return 0;
+        return msgScroll.getChildAt(0).getBottom() + msgScroll.getPaddingBottom()
+                - (msgScroll.getScrollY() + msgScroll.getHeight());
+    }
+
+    private void scrollToBottom(boolean smooth) {
+        if (msgScroll.getChildCount() == 0) return;
+        int y = Math.max(0, msgScroll.getChildAt(0).getBottom() + msgScroll.getPaddingBottom()
+                - msgScroll.getHeight());
+        if (smooth) msgScroll.smoothScrollTo(0, y);
+        else msgScroll.scrollTo(0, y);
+        updateScrollBottomButton();
+    }
+
+    /** 离底部超过一屏的小半时浮出「回到底部」，回到底部附近就收起 */
+    private void updateScrollBottomButton() {
+        boolean show = distanceFromBottom() > dp(140);
+        if (show == scrollBottomShown) return;
+        scrollBottomShown = show;
+        btnScrollBottom.animate().cancel();
+        if (show) {
+            btnScrollBottom.setAlpha(0f);
+            btnScrollBottom.setVisibility(View.VISIBLE);
+            btnScrollBottom.animate().alpha(1f).setDuration(150L).withEndAction(null).start();
+        } else {
+            btnScrollBottom.animate().alpha(0f).setDuration(120L)
+                    .withEndAction(() -> btnScrollBottom.setVisibility(View.GONE)).start();
+        }
+    }
+
+    private SimpleMarkdownRenderer.Style markdownStyle;
+
+    private SimpleMarkdownRenderer.Style markdownStyle(Context tc, float textSizeSp) {
+        if (markdownStyle == null) {
+            SimpleMarkdownRenderer.Style st = new SimpleMarkdownRenderer.Style();
+            android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+            st.density = dm.density;
+            st.textSizePx = android.util.TypedValue.applyDimension(
+                    android.util.TypedValue.COMPLEX_UNIT_SP, textSizeSp, dm);
+            st.codeBackground = withAlpha(ContextCompat.getColor(tc, R.color.text_dim), 0x2B);
+            st.codeText = ContextCompat.getColor(tc, R.color.text_primary);
+            st.quoteBar = withAlpha(ContextCompat.getColor(tc, R.color.blue), 0x99);
+            st.quoteText = ContextCompat.getColor(tc, R.color.text_muted);
+            st.ruleText = ContextCompat.getColor(tc, R.color.border_strong);
+            markdownStyle = st;
+        }
+        return markdownStyle;
     }
 
     private View buildEmptyGuideCard(Context tc) {
@@ -755,7 +900,8 @@ final class TeamChatController {
         }
 
         TextView body = new TextView(tc);
-        body.setText(m.content);
+        if (isUser) body.setText(m.content);
+        else body.setText(SimpleMarkdownRenderer.render(m.content, markdownStyle(tc, 13.5f)));
         body.setTextColor(isUser ? Color.WHITE : ContextCompat.getColor(tc, R.color.text_primary));
         body.setTextSize(13.5f);
         body.setLineSpacing(dp(2), 1f);
@@ -879,6 +1025,7 @@ final class TeamChatController {
     private void onSendClicked() {
         String text = inputView.getText() != null ? inputView.getText().toString().trim() : "";
         if (text.isEmpty()) return;
+        forceScrollBottom = true;
         if (running && pendingAskReply != null) {
             // 总管正在等用户回答：底部输入框发出的内容就当作这次的回复
             inputView.setText("");
@@ -1662,7 +1809,7 @@ final class TeamChatController {
         String who = roleLabel + " · " + acc.name;
         String reason = note != null && !note.isEmpty() ? note : activity.getString(R.string.team_fail_timeout);
         statusBanner.setVisibility(View.VISIBLE);
-        statusProgress.setVisibility(View.GONE);
+        setStatusBusy(false);
         statusText.setText(activity.getString(R.string.team_recover_banner_fmt, who, reason));
         bindPeekButton(acc);
         bindStopButton(run);
@@ -1676,7 +1823,7 @@ final class TeamChatController {
             showManualReplyDialog(who, text -> {
                 if (!isRunActive(run.token)) return;
                 recoverRow.setVisibility(View.GONE);
-                statusProgress.setVisibility(View.VISIBLE);
+                setStatusBusy(true);
                 addSystemMessage(run, activity.getString(R.string.team_recover_manual_notice_fmt, who));
                 handler.onReply(text);
             });
@@ -1968,6 +2115,11 @@ final class TeamChatController {
         pendingApprovalContinue = null;
         pendingAskReply = null;
         btnSend.setAlpha(0.5f);
+        activeRunRoomId = roomId;
+        stepBannerText = null;
+        boardRunningSince.clear();
+        main.removeCallbacks(elapsedTicker);
+        main.postDelayed(elapsedTicker, 1000L);
         return new Run(++runToken, roomId);
     }
 
@@ -1978,6 +2130,10 @@ final class TeamChatController {
     private void endRun() {
         running = false;
         activeAccountId = -1L;
+        activeRunRoomId = -1L;
+        stepBannerText = null;
+        boardRunningSince.clear();
+        main.removeCallbacks(elapsedTicker);
         pendingApprovalContinue = null;
         pendingAskReply = null;
         btnSend.setAlpha(1f);
@@ -2015,6 +2171,7 @@ final class TeamChatController {
     private void pauseForAskUser(Run run, String question, TextCallback onAnswer) {
         activeAccountId = -1L;
         statusBanner.setVisibility(View.GONE);
+        setStatusBusy(false);
         recoverRow.setVisibility(View.GONE);
         askQuestion.setText(question);
         askQuestion.scrollTo(0, 0);
@@ -2044,12 +2201,21 @@ final class TeamChatController {
         btnAskStop.setOnClickListener(v -> stopRun(run));
     }
 
+    /** 转圈和顶部细进度条一起开关；不在执行时停掉这一步的计时 */
+    private void setStatusBusy(boolean busy) {
+        statusProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        statusProgressLine.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (!busy) stepBannerText = null;
+    }
+
     private void showRunningBanner(Run run, String text, Account currentAcc) {
         askBar.setVisibility(View.GONE);
         statusBanner.setVisibility(View.VISIBLE);
-        statusProgress.setVisibility(View.VISIBLE);
+        setStatusBusy(true);
         recoverRow.setVisibility(View.GONE);
-        statusText.setText(text);
+        stepBannerText = text;
+        stepStartMs = SystemClock.elapsedRealtime();
+        statusText.setText(withElapsed(text, stepStartMs));
         bindPeekButton(currentAcc);
         bindStopButton(run);
     }
@@ -2057,7 +2223,7 @@ final class TeamChatController {
     private void pauseForUserApproval(Run run, String roleLabel, String approvalNote, Runnable onApprove) {
         pendingApprovalContinue = onApprove;
         statusBanner.setVisibility(View.VISIBLE);
-        statusProgress.setVisibility(View.GONE);
+        setStatusBusy(false);
         recoverRow.setVisibility(View.GONE);
         statusText.setText(activity.getString(R.string.team_approval_banner_fmt, roleLabel, approvalNote));
         btnActionPrimary.setVisibility(View.VISIBLE);
@@ -2620,7 +2786,11 @@ final class TeamChatController {
 
         LinearLayout actions = new LinearLayout(tc);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(actions, rowLp(8));
+        // 五个操作在窄屏上放不下一行时可以横向滑动
+        HorizontalScrollView actionsScroll = new HorizontalScrollView(tc);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        actionsScroll.addView(actions);
+        row.addView(actionsScroll, rowLp(8));
 
         TextView renameBtn = makeMiniAction(tc, activity.getString(R.string.team_room_rename));
         renameBtn.setOnClickListener(v -> promptText(
@@ -2641,6 +2811,10 @@ final class TeamChatController {
             rebuild.run();
         });
         actions.addView(dupBtn, miniActionLp());
+
+        TextView exportBtn = makeMiniAction(tc, activity.getString(R.string.team_v19_export));
+        exportBtn.setOnClickListener(v -> exportRoom(room.id));
+        actions.addView(exportBtn, miniActionLp());
 
         TextView clearBtn = makeMiniAction(tc, activity.getString(R.string.team_clear_btn));
         clearBtn.setOnClickListener(v -> {
@@ -2691,6 +2865,77 @@ final class TeamChatController {
             onRoomsChanged();
         });
         return row;
+    }
+
+    // ───────── 导出 Markdown ─────────
+
+    private String boardStatusLabel(String status) {
+        if (TeamChatModels.BOARD_DONE.equals(status)) return activity.getString(R.string.team_board_status_done);
+        if (TeamChatModels.BOARD_RUNNING.equals(status)) return activity.getString(R.string.team_board_status_running);
+        if (TeamChatModels.BOARD_BLOCKED.equals(status)) return activity.getString(R.string.team_board_status_blocked);
+        return activity.getString(R.string.team_board_status_pending);
+    }
+
+    private String buildRoomMarkdown(TeamChatModels.TeamRoom room) {
+        List<String> board = new ArrayList<>();
+        for (TeamChatModels.BoardItem b : new ArrayList<>(room.taskBoard)) {
+            board.add(SimpleMarkdownRenderer.boardExportLine(
+                    TeamChatModels.BOARD_DONE.equals(b.status), b.title, boardStatusLabel(b.status), b.ownerLabel));
+        }
+        SimpleDateFormat timeFmt = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
+        List<String[]> msgs = new ArrayList<>();
+        for (TeamChatModels.TeamMessage m : store.listMessages(room.id)) {
+            String who;
+            if (TeamChatModels.SENDER_USER.equals(m.senderType)) {
+                who = activity.getString(R.string.team_me);
+            } else if (TeamChatModels.SENDER_SYSTEM.equals(m.senderType)) {
+                who = activity.getString(R.string.team_v19_export_system);
+            } else if (TeamChatModels.SENDER_ACTION.equals(m.senderType)) {
+                who = activity.getString(R.string.team_action_prefix);
+            } else {
+                who = (m.roleLabel != null && !m.roleLabel.isEmpty() ? m.roleLabel + " · " : "") + m.senderName;
+            }
+            if (m.timestampMs > 0) who += " · " + timeFmt.format(new Date(m.timestampMs));
+            msgs.add(new String[] {who, m.content});
+        }
+        if (board.isEmpty() && msgs.isEmpty()) return null;
+        String meta = activity.getString(R.string.team_v19_export_meta_fmt,
+                new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date()), msgs.size());
+        return SimpleMarkdownRenderer.buildExportDocument(
+                room.name, meta,
+                activity.getString(R.string.team_v19_export_board_heading), board,
+                activity.getString(R.string.team_v19_export_chat_heading), msgs);
+    }
+
+    /** 把群里的对话和任务看板整理成 Markdown 交给系统分享面板；分享不了就复制到剪贴板 */
+    private void exportRoom(long roomId) {
+        TeamChatModels.TeamRoom room = store.getRoom(roomId);
+        String md = room != null ? buildRoomMarkdown(room) : null;
+        if (md == null) {
+            Toast.makeText(activity, R.string.team_v19_export_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // 过长的文本塞进 Intent 会超出 Binder 上限，直接走剪贴板
+        if (md.length() <= MAX_SHARE_CHARS) {
+            try {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.putExtra(Intent.EXTRA_SUBJECT, room.name);
+                send.putExtra(Intent.EXTRA_TEXT, md);
+                activity.startActivity(Intent.createChooser(
+                        send, activity.getString(R.string.team_v19_export_chooser)));
+                return;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        try {
+            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText(room.name, md));
+                Toast.makeText(activity, R.string.team_v19_export_copied, Toast.LENGTH_SHORT).show();
+            }
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private LinearLayout.LayoutParams miniActionLp() {
