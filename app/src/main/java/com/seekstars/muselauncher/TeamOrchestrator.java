@@ -17,6 +17,12 @@ public final class TeamOrchestrator {
             "(?m)^\\s*(?:[-*•\\d.)]+\\s*)?(?:\\*\\*)?@([^:\\s：\\*]+)(?:\\*\\*)?\\s*[:：]\\s*(.+)$");
     private static final Pattern INLINE_MENTION = Pattern.compile("@([^\\s:：,，;；@]+)");
 
+    private static final Pattern MEMORY_BLOCK = Pattern.compile(
+            "(?is)[\\[【]\\s*MEMORY_UPDATE\\s*[\\]】](.*?)(?:[\\[【]\\s*/\\s*MEMORY_UPDATE\\s*[\\]】]|\\z)");
+    private static final String CONTEXT_HEADER = "===== 群聊上下文（仅供参考，以本轮任务为准）=====\n";
+    private static final String CONTEXT_FOOTER = "===== 上下文结束 =====";
+    private static final String ELLIPSIS = "…";
+
     private TeamOrchestrator() {
     }
 
@@ -51,11 +57,314 @@ public final class TeamOrchestrator {
     public static final class ReviewResult {
         public final boolean passed;
         public final String reason;
+        /** 退件时评审员用 `@角色名` 点名的返工对象；未点名或已通过时为空串 */
+        public final String targetRoleTag;
 
         public ReviewResult(boolean passed, String reason) {
+            this(passed, reason, "");
+        }
+
+        public ReviewResult(boolean passed, String reason, String targetRoleTag) {
             this.passed = passed;
             this.reason = reason != null ? reason : "";
+            this.targetRoleTag = targetRoleTag != null ? targetRoleTag : "";
         }
+    }
+
+    // ───────── 三层上下文：L1 群上下文块 ─────────
+
+    /**
+     * 构造注入到 Prompt 里的群上下文块（群背景 + 群记忆板 + 钉选结论 + 最近几轮摘要），
+     * 整块长度不超过该群预算：compact 约 1200 字、standard 约 2800 字；
+     * turn_only 只返回群背景（没有则为空串）。没有任何内容时返回空串。
+     */
+    public static String buildContextBlock(TeamChatModels.TeamRoom room) {
+        return buildContextBlock(room, null);
+    }
+
+    /** currentGoal 非空时，最近对话摘要不含正在进行的这一轮（它的内容已在 Prompt 正文里） */
+    private static String buildContextBlock(TeamChatModels.TeamRoom room, String currentGoal) {
+        if (room == null) return "";
+        String mode = TeamChatModels.normalizeContextMode(room.contextBudgetMode);
+        String brief = room.brief != null ? room.brief.trim() : "";
+        if (TeamChatModels.CONTEXT_TURN_ONLY.equals(mode)) {
+            if (brief.isEmpty()) return "";
+            return "【群背景】\n" + clipHead(brief, TeamChatModels.contextBudgetChars(TeamChatModels.CONTEXT_COMPACT));
+        }
+        boolean compact = TeamChatModels.CONTEXT_COMPACT.equals(mode);
+        int budget = TeamChatModels.contextBudgetChars(mode);
+        int remaining = budget - CONTEXT_HEADER.length() - CONTEXT_FOOTER.length();
+        StringBuilder body = new StringBuilder();
+
+        // 各段按优先级依次取用各自的份额，前面用不完的额度留给最后的对话摘要
+        String title = "【群背景】\n";
+        int cap = Math.min(remaining - title.length() - 1, budget * 25 / 100);
+        if (!brief.isEmpty() && cap > 0) {
+            String t = clipHead(brief, cap);
+            body.append(title).append(t).append('\n');
+            remaining -= title.length() + t.length() + 1;
+        }
+
+        String memory = room.sharedMemory != null ? room.sharedMemory.trim() : "";
+        title = "【群记忆板】已确认结论与待定事项\n";
+        cap = Math.min(remaining - title.length() - 1, budget * 30 / 100);
+        if (!memory.isEmpty() && cap > 0) {
+            String t = clipTail(memory, cap);
+            body.append(title).append(t).append('\n');
+            remaining -= title.length() + t.length() + 1;
+        }
+
+        title = "【钉选结论】\n";
+        cap = Math.min(remaining - title.length(), budget * 15 / 100);
+        if (!room.pinnedFacts.isEmpty() && cap > 0) {
+            // 额度不够时优先保留最新钉选的
+            List<String> lines = new ArrayList<>();
+            int used = 0;
+            for (int i = room.pinnedFacts.size() - 1; i >= 0; i--) {
+                String line = "- " + room.pinnedFacts.get(i) + "\n";
+                if (lines.isEmpty() && line.length() > cap && cap > 20) {
+                    line = clipHead(line, cap - 1) + "\n";
+                }
+                if (used + line.length() > cap) break;
+                lines.add(0, line);
+                used += line.length();
+            }
+            if (!lines.isEmpty()) {
+                body.append(title);
+                for (String line : lines) body.append(line);
+                remaining -= title.length() + used;
+            }
+        }
+
+        title = "【最近对话摘要】\n";
+        cap = remaining - title.length();
+        List<String[]> rounds = summarizeRounds(pastMessages(room.messages, currentGoal), compact ? 2 : 4,
+                compact ? 80 : 160, compact ? 160 : 320);
+        if (!rounds.isEmpty() && cap > 0) {
+            List<String> lines = new ArrayList<>();
+            int used = 0;
+            for (int i = rounds.size() - 1; i >= 0; i--) {
+                String line = "用户：" + rounds.get(i)[0] + "\n结论：" + rounds.get(i)[1] + "\n";
+                // 最新一轮放不下时截短保留，更早的轮次放不下就不带
+                if (lines.isEmpty() && line.length() > cap && cap > 20) {
+                    line = clipHead(line, cap - 1) + "\n";
+                }
+                if (used + line.length() > cap) break;
+                lines.add(0, line);
+                used += line.length();
+            }
+            if (!lines.isEmpty()) {
+                body.append(title);
+                for (String line : lines) body.append(line);
+            }
+        }
+
+        if (body.length() == 0) return "";
+        return CONTEXT_HEADER + body + CONTEXT_FOOTER;
+    }
+
+    private static List<TeamChatModels.TeamMessage> pastMessages(
+            List<TeamChatModels.TeamMessage> messages, String currentGoal) {
+        if (currentGoal == null) return messages;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            TeamChatModels.TeamMessage m = messages.get(i);
+            if (TeamChatModels.SENDER_USER.equals(m.senderType)) {
+                return currentGoal.trim().equals(m.content.trim()) ? messages.subList(0, i) : messages;
+            }
+        }
+        return messages;
+    }
+
+    /**
+     * 把消息流切成「用户目标 → 结论」的轮次，返回最近 maxRounds 轮（旧在前），每项为 {目标, 结论} 单行文本。
+     * 结论取该轮最后一条总管消息（去掉记忆更新块），没有则取最后一条专员消息；没有任何回复的轮次跳过。
+     */
+    static List<String[]> summarizeRounds(
+            List<TeamChatModels.TeamMessage> messages, int maxRounds, int goalMax, int conclusionMax) {
+        List<String[]> out = new ArrayList<>();
+        if (messages == null) return out;
+        String goal = null;
+        String chief = null;
+        String specialist = null;
+        for (int i = 0; i <= messages.size(); i++) {
+            TeamChatModels.TeamMessage m = i < messages.size() ? messages.get(i) : null;
+            if (m == null || TeamChatModels.SENDER_USER.equals(m.senderType)) {
+                String conclusion = chief != null ? chief : specialist;
+                if (goal != null && conclusion != null) {
+                    String c = oneLine(stripMemoryUpdateBlock(conclusion));
+                    if (!c.isEmpty()) {
+                        out.add(new String[]{clipHead(oneLine(goal), goalMax), clipHead(c, conclusionMax)});
+                    }
+                }
+                goal = m != null ? m.content : null;
+                chief = null;
+                specialist = null;
+            } else if (TeamChatModels.SENDER_CHIEF.equals(m.senderType)) {
+                chief = m.content;
+            } else if (TeamChatModels.SENDER_SPECIALIST.equals(m.senderType)) {
+                specialist = m.content;
+            }
+        }
+        while (out.size() > Math.max(0, maxRounds)) out.remove(0);
+        return out;
+    }
+
+    /**
+     * 把新增内容并入群记忆板：按行去重追加，总长超过 maxChars 时从最旧的行开始丢弃。
+     */
+    public static String mergeMemory(String existing, String addition, int maxChars) {
+        List<String> lines = new ArrayList<>();
+        for (String src : new String[]{existing, addition}) {
+            if (src == null) continue;
+            for (String raw : src.split("\\r?\\n")) {
+                String line = raw.trim();
+                if (!line.isEmpty() && !lines.contains(line)) lines.add(line);
+            }
+        }
+        int total = -1;
+        for (String l : lines) total += l.length() + 1;
+        while (lines.size() > 1 && total > maxChars) {
+            total -= lines.remove(0).length() + 1;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String l : lines) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(l);
+        }
+        return clipTail(sb.toString(), Math.max(0, maxChars));
+    }
+
+    /** 提取总管汇总里 [MEMORY_UPDATE]...[/MEMORY_UPDATE] 的内容；没有或写「无」时返回空串 */
+    public static String extractMemoryUpdate(String chiefSynthesisReply) {
+        if (chiefSynthesisReply == null) return "";
+        Matcher m = MEMORY_BLOCK.matcher(chiefSynthesisReply);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String part = m.group(1).trim();
+            String lower = part.toLowerCase(Locale.ROOT);
+            if (part.isEmpty() || part.equals("无") || part.equals("暂无") || lower.equals("none")) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(part);
+        }
+        return sb.toString();
+    }
+
+    /** 去掉 [MEMORY_UPDATE] 块，得到给用户展示的干净正文 */
+    public static String stripMemoryUpdateBlock(String text) {
+        if (text == null) return "";
+        return MEMORY_BLOCK.matcher(text).replaceAll("").replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    private static String withContext(TeamChatModels.TeamRoom room, String userGoal, String prompt) {
+        String ctx = buildContextBlock(room, userGoal);
+        return ctx.isEmpty() ? prompt : ctx + "\n\n" + prompt;
+    }
+
+    public static String buildChiefDispatchPrompt(
+            TeamChatModels.TeamRoom room,
+            String userGoal,
+            List<TeamChatModels.TeamMember> specialists,
+            Map<Long, Account> accountMap) {
+        return withContext(room, userGoal, buildChiefDispatchPrompt(userGoal, specialists, accountMap));
+    }
+
+    public static String buildSpecialistPrompt(
+            TeamChatModels.TeamRoom room,
+            TeamChatModels.TeamMember member,
+            String userGoal,
+            String subtask,
+            boolean enforceHandoff) {
+        return withContext(room, userGoal, buildSpecialistPrompt(member, userGoal, subtask, enforceHandoff));
+    }
+
+    public static String buildReviewerPrompt(
+            TeamChatModels.TeamRoom room,
+            String userGoal,
+            List<TeamChatModels.TeamMessage> handoffs) {
+        return withContext(room, userGoal, buildReviewerPrompt(userGoal, handoffs));
+    }
+
+    /** 带群上下文的最终汇总 Prompt，并要求总管在末尾附上可写入群记忆板的 [MEMORY_UPDATE] 块 */
+    public static String buildChiefSynthesisPrompt(
+            TeamChatModels.TeamRoom room,
+            String userGoal,
+            List<TeamChatModels.TeamMessage> handoffs,
+            String reviewNote) {
+        String base = buildChiefSynthesisPrompt(userGoal, handoffs, reviewNote);
+        if (room == null) return base;
+        return withContext(room, userGoal, base
+                + "\n\n如果本轮产生了今后还要用到的结论或待定事项，请在回复最后另起一段，按以下格式附上不超过 5 条、"
+                + "每条一行的简短记录（会写入群记忆板，已在群记忆板里的不要重复；没有就不要写这一段）：\n"
+                + "[MEMORY_UPDATE]\n- 已确认：...\n- 待定：...\n[/MEMORY_UPDATE]");
+    }
+
+    /** 评审退件后，让被点名的专员按意见返工的 Prompt */
+    public static String buildRevisionPrompt(
+            TeamChatModels.TeamRoom room,
+            TeamChatModels.TeamMember member,
+            String userGoal,
+            String originalSubtask,
+            String previousOutput,
+            String reviewFeedback,
+            boolean enforceHandoff) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是团队中的【").append(member.roleLabel).append("】。评审员退回了你上一版的成果，请按评审意见返工。\n");
+        sb.append("职责要求：").append(member.effectiveInstruction()).append('\n');
+        sb.append("总体目标：").append(userGoal).append('\n');
+        sb.append("原子任务：").append(originalSubtask).append("\n\n");
+        sb.append("你上一版的成果：\n").append(truncate(previousOutput, 1600)).append("\n\n");
+        sb.append("评审意见：\n").append(truncate(reviewFeedback, 800)).append("\n\n");
+        sb.append("请逐条回应评审意见，给出修正后的完整成果（不要只写改动部分）；不认同的意见请说明理由。\n");
+        if (enforceHandoff) appendHandoffFormat(sb);
+        return withContext(room, userGoal, sb.toString());
+    }
+
+    /**
+     * 把退件结果里点名的 `@角色名` 对应到具体专员（不会返回评审员自己）；未点名或对不上时返回 null。
+     */
+    public static TeamChatModels.TeamMember resolveReviewTarget(
+            ReviewResult result,
+            List<TeamChatModels.TeamMember> specialists,
+            Map<Long, Account> accountMap) {
+        if (result == null || result.passed || result.targetRoleTag.isEmpty() || specialists == null) return null;
+        List<TeamChatModels.TeamMember> candidates = new ArrayList<>();
+        for (TeamChatModels.TeamMember m : specialists) {
+            if (!TeamChatModels.ROLE_REVIEWER.equals(m.role)) candidates.add(m);
+        }
+        Map<Long, Account> accs = accountMap != null ? accountMap : new LinkedHashMap<Long, Account>();
+        TeamChatModels.TeamMember hit = matchMemberByTag(result.targetRoleTag, candidates, accs);
+        if (hit != null) return hit;
+        // 「@执行员补充数据」这类角色名后面紧跟正文的写法
+        String lower = result.targetRoleTag.toLowerCase(Locale.ROOT);
+        for (TeamChatModels.TeamMember m : candidates) {
+            if (m.roleLabel != null && !m.roleLabel.isEmpty()
+                    && lower.startsWith(m.roleLabel.toLowerCase(Locale.ROOT))) return m;
+        }
+        return null;
+    }
+
+    private static void appendHandoffFormat(StringBuilder sb) {
+        sb.append("\n请务必使用以下「四栏交接单」格式回复（不确定的不要猜，如无需要批准事项写“无”）：\n");
+        sb.append("产出：...\n");
+        sb.append("还不确定：...\n");
+        sb.append("需要批准：无（或写明需要人工拍板的高风险动作）\n");
+        sb.append("证据：...\n");
+    }
+
+    private static String oneLine(String s) {
+        return s == null ? "" : s.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String clipHead(String s, int max) {
+        if (s == null || max <= 0) return "";
+        if (s.length() <= max) return s;
+        return s.substring(0, max - 1) + ELLIPSIS;
+    }
+
+    private static String clipTail(String s, int max) {
+        if (s == null || max <= 0) return "";
+        if (s.length() <= max) return s;
+        return ELLIPSIS + s.substring(s.length() - max + 1);
     }
 
     /** 构造总管（Chief）的拆解派工 Prompt */
@@ -91,13 +400,7 @@ public final class TeamOrchestrator {
         sb.append("职责要求：").append(member.effectiveInstruction()).append('\n');
         sb.append("总体目标：").append(userGoal).append('\n');
         sb.append("总管派给你的子任务：").append(subtask).append('\n');
-        if (enforceHandoff) {
-            sb.append("\n请务必使用以下「四栏交接单」格式回复（不确定的不要猜，如无需要批准事项写“无”）：\n");
-            sb.append("产出：...\n");
-            sb.append("还不确定：...\n");
-            sb.append("需要批准：无（或写明需要人工拍板的高风险动作）\n");
-            sb.append("证据：...\n");
-        }
+        if (enforceHandoff) appendHandoffFormat(sb);
         return sb.toString();
     }
 
@@ -115,7 +418,7 @@ public final class TeamOrchestrator {
         }
         sb.append("请审核是否存在事实漏洞、逻辑矛盾或明显遗漏：\n");
         sb.append("- 若整体合格，第一行写 [PASS]，随后给出简短点评；\n");
-        sb.append("- 若需要返工，第一行写 [REJECT]，随后明确写出需要补充或修正的点。");
+        sb.append("- 若需要返工，第一行写 [REJECT]，随后明确写出需要补充或修正的点，并用 @角色名 点名需要返工的专员。");
         return sb.toString();
     }
 
@@ -266,10 +569,23 @@ public final class TeamOrchestrator {
     public static ReviewResult parseReviewResult(String text) {
         if (text == null || text.trim().isEmpty()) return new ReviewResult(true, "");
         String upper = text.toUpperCase(Locale.ROOT);
-        if (upper.contains("[REJECT]") || text.contains("退回") || text.contains("退件")) {
-            return new ReviewResult(false, text.trim());
+        int reject = upper.indexOf("[REJECT]");
+        boolean rejected;
+        if (reject >= 0) {
+            rejected = true;
+        } else if (upper.contains("[PASS]")) {
+            // 明确写了 [PASS] 时，正文里的「无需退回」之类不算退件
+            rejected = false;
+        } else {
+            rejected = text.contains("退回") || text.contains("退件");
         }
-        return new ReviewResult(true, text.trim());
+        if (!rejected) return new ReviewResult(true, text.trim());
+        String tag = "";
+        Matcher m = INLINE_MENTION.matcher(text);
+        if (m.find(Math.max(0, reject))) {
+            tag = m.group(1).replaceAll("[*`。.、!！?？)）】\\]]+$", "").trim();
+        }
+        return new ReviewResult(false, text.trim(), tag);
     }
 
     private static String truncate(String s, int max) {
