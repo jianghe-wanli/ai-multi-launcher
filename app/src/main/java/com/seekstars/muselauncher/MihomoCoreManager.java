@@ -318,6 +318,18 @@ public final class MihomoCoreManager {
         sb.append("ipv6: false\n");
         sb.append("external-controller: 127.0.0.1:").append(CONTROLLER_PORT).append('\n');
         sb.append("geodata-mode: false\n");
+        sb.append("dns:\n");
+        sb.append("  enable: true\n");
+        sb.append("  ipv6: false\n");
+        sb.append("  enhanced-mode: redir-host\n");
+        sb.append("  default-nameserver:\n");
+        sb.append("    - 223.5.5.5\n");
+        sb.append("    - 119.29.29.29\n");
+        sb.append("    - 8.8.8.8\n");
+        sb.append("  nameserver:\n");
+        sb.append("    - https://dns.alidns.com/dns-query\n");
+        sb.append("    - https://doh.pub/dns-query\n");
+        sb.append("    - 223.5.5.5\n");
         sb.append("proxies:\n");
         Set<String> names = new HashSet<>();
         for (ProxyNode n : emittedNodes(allNodes)) {
@@ -432,6 +444,13 @@ public final class MihomoCoreManager {
                     "-f", configFile.getAbsolutePath());
             pb.directory(workDir);
             pb.redirectErrorStream(true);
+            Map<String, String> env = pb.environment();
+            env.remove("HTTP_PROXY");
+            env.remove("HTTPS_PROXY");
+            env.remove("ALL_PROXY");
+            env.remove("http_proxy");
+            env.remove("https_proxy");
+            env.remove("all_proxy");
             process = pb.start();
             processStartedAt = System.currentTimeMillis();
             // 异步读取 stdout/stderr：既避免缓冲区阻塞，也把最近的输出留给 getLastCoreLog()
@@ -537,7 +556,7 @@ public final class MihomoCoreManager {
         HttpURLConnection conn = null;
         try {
             URL url = new URL("http://127.0.0.1:" + CONTROLLER_PORT + "/configs?force=true");
-            conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) url.openConnection(java.net.Proxy.NO_PROXY);
             conn.setRequestMethod("PUT");
             conn.setConnectTimeout(1500);
             conn.setReadTimeout(5000);
@@ -570,7 +589,8 @@ public final class MihomoCoreManager {
     private static boolean isControllerReady() {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + CONTROLLER_PORT + "/version").openConnection();
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + CONTROLLER_PORT + "/version")
+                    .openConnection(java.net.Proxy.NO_PROXY);
             conn.setConnectTimeout(300);
             conn.setReadTimeout(1000);
             return conn.getResponseCode() == 200;
@@ -619,7 +639,7 @@ public final class MihomoCoreManager {
             String encoded = URLEncoder.encode(nodeName, "UTF-8").replace("+", "%20");
             String urlStr = "http://127.0.0.1:" + CONTROLLER_PORT + "/proxies/" + encoded
                     + "/delay?url=" + URLEncoder.encode(DELAY_TEST_URL, "UTF-8") + "&timeout=" + DELAY_TIMEOUT_MS;
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn = (HttpURLConnection) new URL(urlStr).openConnection(java.net.Proxy.NO_PROXY);
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(DELAY_TIMEOUT_MS + 1500);
