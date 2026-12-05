@@ -35,11 +35,19 @@
             app:tint="@color/text_primary" />
 
         <LinearLayout
+            android:id="@+id/teamTitleBox"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
-            android:orientation="vertical">
+            android:background="?android:attr/selectableItemBackground"
+            android:clickable="true"
+            android:contentDescription="@string/team_rooms_title"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp">
 
             <TextView
                 android:id="@+id/teamChatTitle"
@@ -64,10 +72,22 @@
         </LinearLayout>
 
         <TextView
-            android:id="@+id/btnTeamSetup"
+            android:id="@+id/btnTeamMemory"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
             android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_pill_btn_muted"
+            android:gravity="center"
+            android:paddingStart="11dp"
+            android:paddingEnd="11dp"
+            android:text="@string/team_memory_btn"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btnTeamSetup"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
             android:background="@drawable/bg_btn_primary_soft"
             android:gravity="center"
             android:paddingStart="11dp"
@@ -76,18 +96,6 @@
             android:textColor="@color/accent_text"
             android:textSize="12sp"
             android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btnTeamClear"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:background="@drawable/bg_pill_btn_muted"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="@string/team_clear_btn"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
     </LinearLayout>
 
     <View
@@ -123,7 +131,7 @@
         android:layout_height="1dp"
         android:background="@color/border_subtle" />
 
-    <!-- 运行状态 / 人工审批条 -->
+    <!-- 运行状态 / 人工审批 / 断点恢复条 -->
     <LinearLayout
         android:id="@+id/teamStatusBanner"
         android:layout_width="match_parent"
@@ -132,56 +140,112 @@
         android:layout_marginTop="8dp"
         android:layout_marginEnd="12dp"
         android:background="@drawable/bg_card"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingStart="12dp"
         android:paddingTop="9dp"
         android:paddingEnd="10dp"
         android:paddingBottom="9dp"
         android:visibility="gone">
 
-        <ProgressBar
-            android:id="@+id/teamProgress"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
-            android:layout_marginEnd="9dp"
-            android:indeterminate="true" />
-
-        <TextView
-            android:id="@+id/teamStatusText"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:textColor="@color/text_primary"
-            android:textSize="12.5sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/btnTeamActionPrimary"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_pill_btn_primary"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:textColor="@color/on_primary"
-            android:textSize="11.5sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+            <ProgressBar
+                android:id="@+id/teamProgress"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginEnd="9dp"
+                android:indeterminate="true" />
 
-        <TextView
-            android:id="@+id/btnTeamActionSecondary"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_pill_btn_muted"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:textColor="@color/text_primary"
-            android:textSize="11.5sp" />
+            <TextView
+                android:id="@+id/teamStatusText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="3"
+                android:textColor="@color/text_primary"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/btnTeamActionPrimary"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_pill_btn_primary"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:textColor="@color/on_primary"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/btnTeamActionSecondary"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pill_btn_muted"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:textColor="@color/text_primary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <!-- 某一步失败后的恢复操作：重试 / 手动补录 / 跳过 -->
+        <LinearLayout
+            android:id="@+id/teamRecoverRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnTeamRetry"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_btn_primary"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="@string/team_recover_retry"
+                android:textColor="@color/on_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnTeamManual"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_primary_soft"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="@string/team_recover_manual"
+                android:textColor="@color/accent_text"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnTeamSkip"
+                android:layout_width="0dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_btn_muted"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="@string/team_recover_skip"
+                android:textColor="@color/text_primary"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 群聊消息流 -->
@@ -257,7 +321,9 @@
                 android:id="@+id/teamHandoffHint"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/team_handoff_badge_on"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/team_handoff_short_on"
                 android:textColor="@color/text_dim"
                 android:textSize="11sp" />
         </LinearLayout>

@@ -470,8 +470,8 @@ public class MainActivity extends AppCompatActivity {
                             callback.onReady(null);
                             return;
                         }
-                        // 给页面切代理/首屏加载一点缓冲时间
-                        wv.postDelayed(() -> callback.onReady(wv), 600L);
+                        // 页面是否可发消息由群聊控制器用就绪探测轮询判断，这里不再固定等待
+                        wv.post(() -> callback.onReady(wv));
                     }
 
                     @Override
