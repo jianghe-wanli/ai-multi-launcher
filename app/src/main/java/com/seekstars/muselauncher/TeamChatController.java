@@ -2084,7 +2084,8 @@ final class TeamChatController {
                     if (snap != null) {
                         int count = snap.optInt("count", 0);
                         String text = snap.optString("lastText", "").trim();
-                        boolean streaming = snap.optBoolean("streaming", false);
+                        boolean streaming = snap.optBoolean("streaming", false)
+                                || snap.optBoolean("generating", false);
                         boolean isNew = (count > baseCount && !text.isEmpty())
                                 || (!text.isEmpty() && !text.equals(baseText));
                         if (isNew) {
@@ -2097,7 +2098,7 @@ final class TeamChatController {
                         if (sawNew[0] && !streaming
                                 && (System.currentTimeMillis() - lastChangeMs[0] >= STABLE_WAIT_MS)) {
                             finished[0] = true;
-                            cb.onReply(lastSeen[0], true, "");
+                            cb.onReply(WebChatBridge.cleanCapturedReply(lastSeen[0]), true, "");
                             return;
                         }
                     }
