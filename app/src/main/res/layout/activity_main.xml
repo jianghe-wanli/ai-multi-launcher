@@ -830,6 +830,57 @@
                     android:visibility="gone" />
             </LinearLayout>
 
+            <!-- 内置 AI 团队群聊入口（总管 + 多角色专员） -->
+            <LinearLayout
+                android:id="@+id/btnTeamChat"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="12dp"
+                android:layout_marginRight="12dp"
+                android:layout_marginBottom="8dp"
+                android:background="@drawable/bg_card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:minHeight="46dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp">
+
+                <ImageView
+                    android:id="@+id/teamChatIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_auto_assign"
+                    app:tint="@color/blue" />
+
+                <TextView
+                    android:id="@+id/teamChatEntryTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:text="@string/team_chat_title"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/teamChatBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_badge_primary"
+                    android:paddingLeft="8dp"
+                    android:paddingRight="8dp"
+                    android:paddingTop="3dp"
+                    android:paddingBottom="3dp"
+                    android:textColor="@color/accent_text"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </LinearLayout>
+
             <!-- 内置代理节点池入口 -->
             <LinearLayout
                 android:id="@+id/btnProxyNodes"
@@ -987,6 +1038,9 @@
         android:layout_width="16dp"
         android:layout_height="match_parent"
         android:visibility="gone" />
+
+    <!-- 内置 AI 团队群聊全屏覆盖层（保留底层隔离 WebView 不销毁） -->
+    <include layout="@layout/view_team_chat" />
 
     <!-- 网页视频真全屏容器（WebChromeClient.onShowCustomView 挂载点） -->
     <FrameLayout

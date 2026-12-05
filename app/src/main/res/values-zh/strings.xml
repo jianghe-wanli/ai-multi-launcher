@@ -297,4 +297,47 @@
     <string name="config_proxy_managed_expand">手动代理仅在节点不可用时作为回退 · 点按展开</string>
     <string name="config_proxy_managed_collapse">手动代理仅在节点不可用时作为回退 · 点按收起</string>
     <string name="config_node_missing_fmt">%s（节点池中已不存在）</string>
+
+    <!-- 内置 AI 团队群聊（总管 + 多角色专员） -->
+    <string name="team_chat_title">AI 团队群聊</string>
+    <string name="team_back">返回</string>
+    <string name="team_setup_btn">角色配置</string>
+    <string name="team_clear_btn">清空</string>
+    <string name="team_clear_confirm">确定清空当前群聊记录？</string>
+    <string name="team_entry_badge_fmt">总管 + %d</string>
+    <string name="team_no_chief">未指定总管</string>
+    <string name="team_subtitle_fmt">总管：%1$s · %2$d 位专员</string>
+    <string name="team_mode_chief">总管自动派工</string>
+    <string name="team_mode_direct">@点名直发</string>
+    <string name="team_handoff_badge_on">四栏交接单 · 开</string>
+    <string name="team_handoff_badge_off">自由交接模式</string>
+    <string name="team_input_hint_chief">输入任务目标，总管自动拆解并派给专员汇总…</string>
+    <string name="team_input_hint_direct">点上方角色胶囊插入 @点名，直接发送…</string>
+    <string name="team_send_btn">发送</string>
+    <string name="team_empty_title">Grok 风格 · 总管 + 多角色 AI 群聊</string>
+    <string name="team_empty_desc">1. 发一句目标 → 总管自动拆解并用 @角色 派工。\n2. 各专员在各自隔离 WebView 与独立 Mihomo 节点下依次执行。\n3. 专员按「四栏交接单（产出 · 还不确定 · 需要批准 · 证据）」回传，最后由总管汇总终稿。</string>
+    <string name="team_empty_tip">提示：轻点上方角色胶囊可插入 @点名；长按胶囊可切到该账号原网页（如登录或过验证）。</string>
+    <string name="team_handoff_ok_tag">四栏交接 ✓</string>
+    <string name="team_copy">复制</string>
+    <string name="team_copied">已复制</string>
+    <string name="team_relay">转给下一人</string>
+    <string name="team_relay_title">将这条回复转发给</string>
+    <string name="team_relay_notice_fmt">已将「%1$s」的回复转发给「%2$s」</string>
+    <string name="team_peek_page">查看原页</string>
+    <string name="team_peek_toast_fmt">已切到「%s」，点侧栏「AI 团队群聊」可回到群聊</string>
+    <string name="team_busy_toast">当前有任务正在调度，请稍候或先点停止</string>
+    <string name="team_step_chief_dispatch_fmt">总管（%s）正在拆解并派工…</string>
+    <string name="team_step_specialist_fmt">[%1$d/%2$d] %3$s（%4$s）正在执行…</string>
+    <string name="team_step_review_fmt">评审员（%s）正在审核交接单…</string>
+    <string name="team_step_synthesis_fmt">总管（%s）正在汇总最终方案…</string>
+    <string name="team_step_failed_fmt">%1$s 未返回有效回复（%2$s）</string>
+    <string name="team_stop_btn">停止</string>
+    <string name="team_stopped_notice">已手动停止本次调度</string>
+    <string name="team_approval_banner_fmt">%1$s 请求批准：%2$s</string>
+    <string name="team_approve_continue">批准继续</string>
+    <string name="team_setup_title">配置 AI 团队角色</string>
+    <string name="team_setup_subtitle">选择 1 个总管账号，勾选 1–6 个专员账号并分配角色</string>
+    <string name="team_chief_label">总管账号（Chief）</string>
+    <string name="team_opt_handoff">启用四栏交接单（产出 / 还不确定 / 需要批准 / 证据）</string>
+    <string name="team_opt_reviewer">总管汇总前启用评审员审核</string>
 </resources>

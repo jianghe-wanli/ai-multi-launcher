@@ -176,6 +176,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView textDownloadSaved;
     private ProgressBar downloadProgressBar;
     private TextView btnOpenDownload;
+    private View btnTeamChat;
+    private ImageView teamChatIcon;
+    private TextView teamChatEntryTitle;
+    private TextView teamChatBadge;
+    private TeamChatStore teamChatStore;
+    private TeamChatController teamChatController;
     private View btnProxyNodes;
     private ImageView proxyNodesIcon;
     private TextView proxyNodesTitle;
@@ -365,6 +371,11 @@ public class MainActivity extends AppCompatActivity {
         textDownloadSaved = findViewById(R.id.textDownloadSaved);
         downloadProgressBar = findViewById(R.id.downloadProgressBar);
         btnOpenDownload = findViewById(R.id.btnOpenDownload);
+        btnTeamChat = findViewById(R.id.btnTeamChat);
+        teamChatIcon = findViewById(R.id.teamChatIcon);
+        teamChatEntryTitle = findViewById(R.id.teamChatEntryTitle);
+        teamChatBadge = findViewById(R.id.teamChatBadge);
+        teamChatStore = new TeamChatStore(this);
         btnProxyNodes = findViewById(R.id.btnProxyNodes);
         proxyNodesIcon = findViewById(R.id.proxyNodesIcon);
         proxyNodesTitle = findViewById(R.id.proxyNodesTitle);
@@ -428,6 +439,62 @@ public class MainActivity extends AppCompatActivity {
                 checkForUpdates(true);
             }
         };
+        teamChatController = new TeamChatController(
+                this,
+                findViewById(android.R.id.content),
+                new TeamChatController.Host() {
+                    @Override
+                    public List<Account> getAccounts() {
+                        return store.all();
+                    }
+
+                    @Override
+                    public boolean isDarkTheme() {
+                        return darkTheme;
+                    }
+
+                    @Override
+                    public Context themedContext() {
+                        return MainActivity.this.themedContext();
+                    }
+
+                    @Override
+                    public void prepareAccountWebView(Account account, TeamChatController.WebViewCallback callback) {
+                        if (account == null) {
+                            callback.onReady(null);
+                            return;
+                        }
+                        switchTo(account.id, false);
+                        WebView wv = webViews.get(account.id);
+                        if (wv == null) {
+                            callback.onReady(null);
+                            return;
+                        }
+                        // 给页面切代理/首屏加载一点缓冲时间
+                        wv.postDelayed(() -> callback.onReady(wv), 600L);
+                    }
+
+                    @Override
+                    public void peekAccountWebView(Account account) {
+                        if (account != null) switchTo(account.id, false);
+                    }
+
+                    @Override
+                    public void onTeamConfigUpdated() {
+                        refreshTeamChatBadgeUi();
+                    }
+                },
+                teamChatStore);
+        if (btnTeamChat != null) {
+            btnTeamChat.setOnClickListener(v -> {
+                haptic(v);
+                if (drawerLayout != null && drawerContent != null) {
+                    drawerLayout.closeDrawer(drawerContent);
+                }
+                if (teamChatController != null) teamChatController.open();
+            });
+        }
+        refreshTeamChatBadgeUi();
         if (btnProxyNodes != null) {
             btnProxyNodes.setOnClickListener(v -> showNodePoolDialog());
         }
@@ -1219,6 +1286,14 @@ public class MainActivity extends AppCompatActivity {
         if (bottomDivider != null) {
             bottomDivider.setBackgroundColor(ContextCompat.getColor(tc, R.color.line));
         }
+        if (btnTeamChat != null) {
+            btnTeamChat.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_card));
+        }
+        if (teamChatIcon != null) teamChatIcon.setImageTintList(ColorStateList.valueOf(blue));
+        if (teamChatEntryTitle != null) teamChatEntryTitle.setTextColor(textPrimary);
+        if (teamChatBadge != null) teamChatBadge.setTextColor(blue);
+        if (teamChatController != null) teamChatController.applyTheme();
+        refreshTeamChatBadgeUi();
         if (btnProxyNodes != null) {
             btnProxyNodes.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_card));
         }
@@ -3425,8 +3500,23 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void refreshTeamChatBadgeUi() {
+        if (teamChatBadge == null || teamChatController == null) return;
+        List<Account> all = store.all();
+        if (all.isEmpty()) {
+            teamChatBadge.setVisibility(View.GONE);
+            return;
+        }
+        teamChatBadge.setText(teamChatController.badgeText());
+        teamChatBadge.setVisibility(View.VISIBLE);
+    }
+
     @Override
     public void onBackPressed() {
+        if (teamChatController != null && teamChatController.isOpen()) {
+            teamChatController.close();
+            return;
+        }
         if (customFullscreenView != null) {
             exitCustomFullscreenVideo();
         } else if (drawerLayout == null) {

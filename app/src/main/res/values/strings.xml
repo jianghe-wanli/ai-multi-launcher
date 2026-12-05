@@ -297,4 +297,47 @@
     <string name="config_proxy_managed_expand">Manual proxy is only a fallback when no node is usable · tap to expand</string>
     <string name="config_proxy_managed_collapse">Manual proxy is only a fallback when no node is usable · tap to collapse</string>
     <string name="config_node_missing_fmt">%s (no longer in the node pool)</string>
+
+    <!-- AI Team Chat (Chief + Multi-Role Specialists) -->
+    <string name="team_chat_title">AI Team Chat</string>
+    <string name="team_back">Back</string>
+    <string name="team_setup_btn">Roles</string>
+    <string name="team_clear_btn">Clear</string>
+    <string name="team_clear_confirm">Clear all group chat messages?</string>
+    <string name="team_entry_badge_fmt">Chief + %d</string>
+    <string name="team_no_chief">No chief set</string>
+    <string name="team_subtitle_fmt">Chief: %1$s · %2$d specialists</string>
+    <string name="team_mode_chief">Chief Auto-Dispatch</string>
+    <string name="team_mode_direct">@Mention Direct</string>
+    <string name="team_handoff_badge_on">4-Field Handoff On</string>
+    <string name="team_handoff_badge_off">Free-form Handoff</string>
+    <string name="team_input_hint_chief">Enter a goal; Chief dispatches to specialists and summarizes…</string>
+    <string name="team_input_hint_direct">Tap a role chip above to @mention and send directly…</string>
+    <string name="team_send_btn">Send</string>
+    <string name="team_empty_title">Grok-Style AI Team Collaboration</string>
+    <string name="team_empty_desc">1. Send a goal → Chief breaks it down and dispatches with @Role.\n2. Each specialist runs in its own isolated WebView and Mihomo proxy node.\n3. Specialists return a 4-field handoff (Output · Uncertainties · Approval · Evidence), and Chief synthesizes the final result.</string>
+    <string name="team_empty_tip">Tip: Tap any role chip to @mention; long-press a chip to open that account’s live webpage (e.g. to sign in).</string>
+    <string name="team_handoff_ok_tag">4-Field ✓</string>
+    <string name="team_copy">Copy</string>
+    <string name="team_copied">Copied</string>
+    <string name="team_relay">Relay</string>
+    <string name="team_relay_title">Relay this reply to</string>
+    <string name="team_relay_notice_fmt">Relayed %1$s’s output to %2$s</string>
+    <string name="team_peek_page">View Page</string>
+    <string name="team_peek_toast_fmt">Switched to %s — tap AI Team Chat in drawer to return</string>
+    <string name="team_busy_toast">Team workflow is running; stop it first or wait</string>
+    <string name="team_step_chief_dispatch_fmt">Chief (%s) is breaking down tasks…</string>
+    <string name="team_step_specialist_fmt">[%1$d/%2$d] %3$s (%4$s) is working…</string>
+    <string name="team_step_review_fmt">Reviewer (%s) is checking handoffs…</string>
+    <string name="team_step_synthesis_fmt">Chief (%s) is synthesizing the final answer…</string>
+    <string name="team_step_failed_fmt">%1$s did not return a reply (%2$s)</string>
+    <string name="team_stop_btn">Stop</string>
+    <string name="team_stopped_notice">Workflow stopped by user</string>
+    <string name="team_approval_banner_fmt">%1$s requests approval: %2$s</string>
+    <string name="team_approve_continue">Approve &amp; Continue</string>
+    <string name="team_setup_title">Configure AI Team Roles</string>
+    <string name="team_setup_subtitle">Pick 1 Chief (orchestrator) and 1–6 Specialist accounts with roles</string>
+    <string name="team_chief_label">Chief (Orchestrator)</string>
+    <string name="team_opt_handoff">Enforce 4-field handoff (Output / Uncertainties / Approval / Evidence)</string>
+    <string name="team_opt_reviewer">Enable Reviewer check before Chief synthesis</string>
 </resources>
