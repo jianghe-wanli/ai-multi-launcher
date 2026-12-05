@@ -1095,6 +1095,432 @@ public class ProxyNodeTest {
         }
     }
 
+    // ------------------------------------------------------------------ v1.9 失效切换 / 多订阅 / 筛选
+
+    private static ProxyNode node(String name, int delay) {
+        ProxyNode n = new ProxyNode(name, "trojan", name.toLowerCase(java.util.Locale.ROOT) + ".example.com", 443,
+                "  - {name: " + ProxyNodeParser.yamlQuote(name) + ", type: trojan}");
+        n.delayMs = delay;
+        return n;
+    }
+
+    private static List<String> names(List<ProxyNode> nodes) {
+        List<String> out = new java.util.ArrayList<>();
+        for (ProxyNode n : nodes) out.add(n.name);
+        return out;
+    }
+
+    @Test
+    public void unhealthyMarksAreTrackedAndClearedByGoodDelay() {
+        NodePoolStore pool = poolOf(100, 200);
+        assertFalse(pool.isNodeUnhealthy("N0"));
+        pool.markNodeUnhealthy("N0");
+        pool.markNodeUnhealthy(null);
+        pool.markNodeUnhealthy("");
+        assertTrue(pool.isNodeUnhealthy("N0"));
+        assertFalse(pool.isNodeUnhealthy("N1"));
+        assertFalse(pool.isNodeUnhealthy(null));
+        pool.clearNodeUnhealthy("N0");
+        assertFalse(pool.isNodeUnhealthy("N0"));
+
+        pool.markNodeUnhealthy("N1");
+        pool.updateDelay("N1", 0);
+        assertTrue(pool.isNodeUnhealthy("N1"));
+        pool.updateDelay("N1", 80);
+        assertFalse(pool.isNodeUnhealthy("N1"));
+
+        pool.markNodeUnhealthy("N0");
+        pool.replaceNodes(pool.list(), null);
+        assertFalse(pool.isNodeUnhealthy("N0"));
+    }
+
+    @Test
+    public void pickFallbackPrefersLowestLatencyAndSkipsBadNodes() {
+        NodePoolStore pool = new NodePoolStore(new InMemoryKv());
+        pool.replaceNodes(Arrays.asList(
+                node("剩余流量：10G", 5), node("Dead", 300), node("Slow", 400), node("Fast", 50),
+                node("Mid", 120), node("Timeout", 0), node("New", -1)), "");
+
+        assertEquals("Fast", pool.pickFallbackNode("Dead", null).name);
+        // 失效节点本身即使延迟最低也不会被选中
+        assertEquals("Mid", pool.pickFallbackNode("Fast", null).name);
+        assertEquals("Mid", pool.pickFallbackNode("Dead", Collections.singleton("Fast")).name);
+        pool.markNodeUnhealthy("Fast");
+        pool.markNodeUnhealthy("Mid");
+        assertEquals("Slow", pool.pickFallbackNode("Dead", null).name);
+        // 没有已测通的：取第一个未测节点，不取超时节点和信息节点
+        pool.markNodeUnhealthy("Slow");
+        assertEquals("New", pool.pickFallbackNode("Dead", null).name);
+        assertNull(pool.pickFallbackNode("Dead", Collections.singleton("New")));
+        pool.clearAllUnhealthy();
+        assertEquals("Fast", pool.pickFallbackNode("Dead", null).name);
+        assertEquals("Fast", pool.pickFallbackNode(null, null).name);
+        assertNull(new NodePoolStore(new InMemoryKv()).pickFallbackNode("x", null));
+    }
+
+    @Test
+    public void autoModesSkipUnhealthyNodes() {
+        NodePoolStore pool = poolOf(50, 100, 200);
+        Account fast = acct(1, Account.NODE_MODE_AUTO_FAST, null);
+        assertEquals("N0", pool.resolveNodeForAccount(fast, Collections.singletonList(fast)).name);
+        pool.markNodeUnhealthy("N0");
+        assertEquals("N1", pool.resolveNodeForAccount(fast, Collections.singletonList(fast)).name);
+
+        Account rr = acct(2, Account.NODE_MODE_AUTO_RR, null);
+        ProxyNode first = pool.resolveNodeForAccount(rr, Collections.singletonList(rr));
+        pool.markNodeUnhealthy(first.name);
+        ProxyNode second = pool.resolveNodeForAccount(rr, Collections.singletonList(rr));
+        assertFalse(first.name.equals(second.name));
+        assertFalse(pool.isNodeUnhealthy(second.name));
+
+        // 手动绑定不受影响；全部不可用时回退到原候选
+        Account manual = acct(3, Account.NODE_MODE_MANUAL, "N0");
+        assertEquals("N0", pool.resolveNodeForAccount(manual, Collections.singletonList(manual)).name);
+        pool.markNodeUnhealthy("N1");
+        pool.markNodeUnhealthy("N2");
+        assertNotNull(pool.resolveNodeForAccount(fast, Collections.singletonList(fast)));
+    }
+
+    @Test
+    public void probeKeepsHealthyNodeAndFailsOverWhenDead() {
+        NodePoolStore pool = new NodePoolStore(new InMemoryKv());
+        pool.replaceNodes(Arrays.asList(
+                node("A", 100), node("B", 60), node("C", 90), node("到期时间", 10)), "");
+        final Map<String, Integer> delays = new HashMap<>();
+        delays.put("A", 140);
+        final List<String> probed = new java.util.ArrayList<>();
+        MihomoCoreManager.NodeProber prober = name -> {
+            probed.add(name);
+            Integer d = delays.get(name);
+            return d != null ? d : 0;
+        };
+
+        // 原节点可用：不换，延迟被刷新
+        assertEquals("A", MihomoCoreManager.probeAndSelectHealthyNode(prober, "A", pool, null, 4).name);
+        assertEquals(Collections.singletonList("A"), probed);
+        assertEquals(140, pool.findByName("A").delayMs);
+        assertFalse(pool.isNodeUnhealthy("A"));
+
+        // A 挂了，B（延迟最低）也挂了，C 可用
+        probed.clear();
+        delays.clear();
+        delays.put("C", 77);
+        ProxyNode picked = MihomoCoreManager.probeAndSelectHealthyNode(prober, "A", pool, null, 4);
+        assertEquals("C", picked.name);
+        assertEquals(Arrays.asList("A", "B", "C"), probed);
+        assertTrue(pool.isNodeUnhealthy("A"));
+        assertTrue(pool.isNodeUnhealthy("B"));
+        assertFalse(pool.isNodeUnhealthy("C"));
+        assertTrue(pool.findByName("A").isTimedOut());
+        assertEquals(77, pool.findByName("C").delayMs);
+
+        // 全挂：返回 null，不探测信息节点
+        probed.clear();
+        delays.clear();
+        pool.clearAllUnhealthy();
+        pool.updateDelay("A", 100);
+        pool.updateDelay("B", 60);
+        assertNull(MihomoCoreManager.probeAndSelectHealthyNode(prober, "A", pool, null, 4));
+        assertEquals(Arrays.asList("A", "B", "C"), probed);
+    }
+
+    @Test
+    public void probeHonoursAvoidNamesAttemptLimitAndUnknownNode() {
+        NodePoolStore pool = poolOf(10, 20, 30, 40);
+        final List<String> probed = new java.util.ArrayList<>();
+        MihomoCoreManager.NodeProber dead = name -> {
+            probed.add(name);
+            return 0;
+        };
+        assertNull(MihomoCoreManager.probeAndSelectHealthyNode(dead, "N0", pool, Collections.singleton("N1"), 1));
+        assertEquals(Arrays.asList("N0", "N2"), probed);
+        assertFalse(pool.isNodeUnhealthy("N1"));
+
+        // 绑定的节点已不在池里：直接找替补
+        NodePoolStore pool2 = poolOf(10, 20);
+        ProxyNode picked = MihomoCoreManager.probeAndSelectHealthyNode(name -> 55, "gone", pool2, null, 4);
+        assertEquals("N0", picked.name);
+        assertEquals(55, pool2.findByName("N0").delayMs);
+        assertNull(MihomoCoreManager.probeAndSelectHealthyNode(null, "N0", pool2, null, 4));
+        assertNull(MihomoCoreManager.probeAndSelectHealthyNode(dead, "N0", null, null, 4));
+    }
+
+    @Test
+    public void queryNodeDelayReadsControllerResponse() throws Exception {
+        int port;
+        try (TinyHttpServer server = new TinyHttpServer()) {
+            port = server.port();
+            String base = "http://127.0.0.1:" + port;
+            server.responses.put("/proxies/HK%2001/delay", TinyHttpServer.response("200 OK",
+                    "{\"delay\":123}".getBytes(StandardCharsets.UTF_8)));
+            server.responses.put("/proxies/Dead/delay", TinyHttpServer.response("504 Gateway Timeout",
+                    "{\"message\":\"Timeout\"}".getBytes(StandardCharsets.UTF_8)));
+            server.responses.put("/proxies/Zero/delay", TinyHttpServer.response("200 OK",
+                    "{\"delay\":0}".getBytes(StandardCharsets.UTF_8)));
+            assertEquals(123, MihomoCoreManager.queryNodeDelay(base, "HK 01", 500));
+            assertEquals(0, MihomoCoreManager.queryNodeDelay(base, "Dead", 500));
+            assertEquals(0, MihomoCoreManager.queryNodeDelay(base, "Zero", 500));
+            assertEquals(0, MihomoCoreManager.queryNodeDelay(base, "Missing", 500));
+            assertEquals(0, MihomoCoreManager.queryNodeDelay(base, "", 500));
+        }
+        assertEquals(0, MihomoCoreManager.queryNodeDelay("http://127.0.0.1:" + port, "HK 01", 500));
+    }
+
+    @Test
+    public void readyPollingBacksOffFromFastToCapped() {
+        long prev = 0;
+        long firstSecond = 0;
+        int polls = 0;
+        for (int i = 0; i < 40; i++) {
+            long d = MihomoCoreManager.readyPollDelayMs(i);
+            assertTrue(d >= prev);
+            assertTrue(d >= 20 && d <= 250);
+            prev = d;
+            if (firstSecond + d <= 1000) {
+                firstSecond += d;
+                polls++;
+            }
+        }
+        assertTrue(MihomoCoreManager.readyPollDelayMs(0) <= 80);
+        assertEquals(250, MihomoCoreManager.readyPollDelayMs(1000));
+        assertEquals(MihomoCoreManager.readyPollDelayMs(0), MihomoCoreManager.readyPollDelayMs(-1));
+        // 第一秒内的检查次数有限，不会空转
+        assertTrue(polls <= 12);
+    }
+
+    @Test
+    public void proxyEnvVarsAreClearedForCoreProcess() {
+        Map<String, String> env = new HashMap<>();
+        for (String k : new String[]{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+                "all_proxy"}) {
+            env.put(k, "http://127.0.0.1:7890");
+        }
+        env.put("PATH", "/system/bin");
+        MihomoCoreManager.clearProxyEnv(env);
+        assertEquals(Collections.singletonMap("PATH", "/system/bin"), env);
+        MihomoCoreManager.clearProxyEnv(null);
+    }
+
+    @Test
+    public void subscriptionCrudPersists() {
+        InMemoryKv kv = new InMemoryKv();
+        NodePoolStore pool = new NodePoolStore(kv);
+        assertTrue(pool.listSubscriptions().isEmpty());
+        assertNull(pool.addOrUpdateSubscription(null));
+        assertNull(pool.addOrUpdateSubscription("x", "  "));
+
+        NodePoolStore.SubscriptionSource a = pool.addOrUpdateSubscription(" 机场A ", " https://a.example.com/sub ");
+        NodePoolStore.SubscriptionSource b = pool.addOrUpdateSubscription("", "https://b.example.com/sub");
+        assertFalse(a.id.isEmpty());
+        assertFalse(a.id.equals(b.id));
+        assertEquals("机场A", a.name);
+        assertEquals("https://a.example.com/sub", a.url);
+        assertEquals("b.example.com", b.name);
+        assertEquals(0, a.nodeCount);
+        assertEquals(0L, a.lastUpdatedMs);
+        assertEquals(2, pool.listSubscriptions().size());
+
+        // 按 id 更新；同 url 且无 id 不会重复添加
+        a.name = "机场A+";
+        a.nodeCount = 12;
+        a.lastUpdatedMs = 1700000000000L;
+        pool.addOrUpdateSubscription(a);
+        pool.addOrUpdateSubscription("", "https://b.example.com/sub");
+        assertEquals(2, pool.listSubscriptions().size());
+        // 返回的是副本，直接改不影响存储
+        pool.listSubscriptions().get(0).name = "hacked";
+
+        NodePoolStore reopened = new NodePoolStore(kv);
+        List<NodePoolStore.SubscriptionSource> subs = reopened.listSubscriptions();
+        assertEquals(2, subs.size());
+        assertEquals(a.id, subs.get(0).id);
+        assertEquals("机场A+", subs.get(0).name);
+        assertEquals(12, subs.get(0).nodeCount);
+        assertEquals(1700000000000L, subs.get(0).lastUpdatedMs);
+        assertEquals("机场A+", reopened.findSubscription(a.id).name);
+        assertNull(reopened.findSubscription("nope"));
+
+        assertFalse(reopened.removeSubscription("nope"));
+        assertFalse(reopened.removeSubscription(null));
+        assertTrue(reopened.removeSubscription(a.id));
+        assertEquals(1, new NodePoolStore(kv).listSubscriptions().size());
+        assertEquals(b.id, new NodePoolStore(kv).listSubscriptions().get(0).id);
+    }
+
+    @Test
+    public void legacySubscriptionUrlStaysCompatible() {
+        // 旧版数据：只有 subscription_url 与 nodes_json
+        InMemoryKv kv = new InMemoryKv();
+        kv.putString("subscription_url", "https://old.example.com/sub");
+        kv.putString("nodes_json", "[" + node("HK 01", 30).toJson() + "]");
+        NodePoolStore pool = new NodePoolStore(kv);
+        assertEquals("https://old.example.com/sub", pool.getSubscriptionUrl());
+        assertEquals(1, pool.listSubscriptions().size());
+        assertEquals("https://old.example.com/sub", pool.listSubscriptions().get(0).url);
+        assertEquals("old.example.com", pool.listSubscriptions().get(0).name);
+        assertEquals(1, pool.listSubscriptions().get(0).nodeCount);
+        assertEquals("", pool.list().get(0).sourceName);
+
+        // 旧 setter / replaceNodes 行为不变，并同步进订阅列表
+        pool.setSubscriptionUrl("  https://new.example.com/sub  ");
+        assertEquals("https://new.example.com/sub", pool.getSubscriptionUrl());
+        assertEquals(2, pool.listSubscriptions().size());
+        pool.replaceNodes(Arrays.asList(node("A", 1), node("B", 2)), "https://new.example.com/sub");
+        assertEquals("https://new.example.com/sub", new NodePoolStore(kv).getSubscriptionUrl());
+        NodePoolStore.SubscriptionSource fresh = new NodePoolStore(kv).listSubscriptions().get(1);
+        assertEquals(2, fresh.nodeCount);
+        assertTrue(fresh.lastUpdatedMs > 0);
+        pool.replaceNodes(Collections.singletonList(node("A", 1)), null);
+        assertEquals("https://new.example.com/sub", pool.getSubscriptionUrl());
+
+        pool.setSubscriptionUrl(null);
+        assertEquals("", pool.getSubscriptionUrl());
+        assertEquals(2, pool.listSubscriptions().size());
+        pool.replaceNodes(Collections.singletonList(node("A", 1)), "");
+        assertEquals("", new NodePoolStore(kv).getSubscriptionUrl());
+
+        pool.clear();
+        assertEquals("", pool.getSubscriptionUrl());
+        assertTrue(pool.listSubscriptions().isEmpty());
+        assertTrue(new NodePoolStore(kv).listSubscriptions().isEmpty());
+    }
+
+    @Test
+    public void legacyUrlFollowsSubscriptionList() {
+        NodePoolStore pool = new NodePoolStore(new InMemoryKv());
+        NodePoolStore.SubscriptionSource a = pool.addOrUpdateSubscription("A", "https://a.example.com/sub");
+        NodePoolStore.SubscriptionSource b = pool.addOrUpdateSubscription("B", "https://b.example.com/sub");
+        // 第一个订阅成为旧接口返回的链接
+        assertEquals("https://a.example.com/sub", pool.getSubscriptionUrl());
+        a.url = "https://a2.example.com/sub";
+        pool.addOrUpdateSubscription(a);
+        assertEquals("https://a2.example.com/sub", pool.getSubscriptionUrl());
+        pool.removeSubscription(a.id);
+        assertEquals("https://b.example.com/sub", pool.getSubscriptionUrl());
+        pool.removeSubscription(b.id);
+        assertEquals("", pool.getSubscriptionUrl());
+    }
+
+    @Test
+    public void replaceNodesForSubscriptionTagsAndScopesNodes() {
+        InMemoryKv kv = new InMemoryKv();
+        NodePoolStore pool = new NodePoolStore(kv);
+        NodePoolStore.SubscriptionSource a = pool.addOrUpdateSubscription("A", "https://a.example.com/sub");
+        NodePoolStore.SubscriptionSource b = pool.addOrUpdateSubscription("B", "https://b.example.com/sub");
+        pool.appendNodes(Collections.singletonList(node("Manual", 10)));
+        assertFalse(pool.replaceNodesForSubscription("nope", Collections.singletonList(node("X", 1))));
+        assertTrue(pool.replaceNodesForSubscription(a.id, Arrays.asList(node("A1", 1), node("A2", 2))));
+        assertTrue(pool.replaceNodesForSubscription(b.id, Collections.singletonList(node("B1", 3))));
+        assertEquals(Arrays.asList("Manual", "A1", "A2", "B1"), names(pool.list()));
+        assertEquals("A", pool.findByName("A1").sourceName);
+        assertEquals("", pool.findByName("Manual").sourceName);
+        assertEquals(2, pool.findSubscription(a.id).nodeCount);
+        assertTrue(pool.findSubscription(a.id).lastUpdatedMs > 0);
+
+        // 刷新 A：旧的 A 节点被替换，其它来源不动
+        pool.markNodeUnhealthy("A1");
+        pool.markNodeUnhealthy("B1");
+        assertTrue(pool.replaceNodesForSubscription(a.id, Collections.singletonList(node("A3", 5))));
+        assertEquals(Arrays.asList("Manual", "B1", "A3"), names(pool.list()));
+        assertFalse(pool.isNodeUnhealthy("A1"));
+        assertTrue(pool.isNodeUnhealthy("B1"));
+        assertEquals(1, pool.findSubscription(a.id).nodeCount);
+
+        // 改名后节点的来源名跟着变；sourceName 会持久化
+        a = pool.findSubscription(a.id);
+        a.name = "A-renamed";
+        pool.addOrUpdateSubscription(a);
+        assertEquals("A-renamed", new NodePoolStore(kv).findByName("A3").sourceName);
+
+        assertTrue(pool.removeSubscription(b.id));
+        assertNotNull(pool.findByName("B1"));
+        assertTrue(pool.removeSubscription(a.id, true));
+        assertEquals(Arrays.asList("Manual", "B1"), names(new NodePoolStore(kv).list()));
+    }
+
+    @Test
+    public void sourceNameJsonRoundTripAndDefault() throws Exception {
+        ProxyNode n = node("HK 01", 30);
+        assertEquals("", n.sourceName);
+        assertEquals("", ProxyNode.fromJson(n.toJson()).sourceName);
+        n.sourceName = "机场A";
+        assertEquals("机场A", ProxyNode.fromJson(new org.json.JSONObject(n.toJson().toString())).sourceName);
+        org.json.JSONObject old = n.toJson();
+        old.remove("sourceName");
+        ProxyNode legacy = ProxyNode.fromJson(old);
+        assertEquals("", legacy.sourceName);
+        assertEquals(30, legacy.delayMs);
+        n.sourceName = null;
+        assertEquals("", n.toJson().getString("sourceName"));
+    }
+
+    @Test
+    public void infersRegionFromNodeName() {
+        String[][] cases = {
+                {"HK", "香港 01", "🇭🇰 IEPL 02", "HK-01", "hk01", "Hong Kong BGP", "[HKG] x", "深港专线"},
+                {"TW", "台湾 01", "臺灣 HiNet", "TW 02", "Taipei-3", "🇹🇼 01"},
+                {"JP", "日本 01", "东京 NTT", "JP-3", "Tokyo 04", "Osaka", "🇯🇵 x", "jp2"},
+                {"SG", "新加坡 01", "狮城 02", "SG01", "Singapore 3", "🇸🇬 x"},
+                {"US", "美国 01", "US-LA 2", "USA 3", "Los Angeles 4", "🇺🇸 x", "硅谷 5", "us_west"},
+                {"EU", "德国 01", "UK London", "Frankfurt 2", "DE-1", "FR 01", "NL-2", "🇬🇧 x", "英国 3", "EU 1"},
+                {"OTHER", "Russia 01", "Australia 2", "Denver", "Korea 01", "到期时间：不限时", "node-1", "Custom",
+                        "Brussels", "", "   "},
+        };
+        for (String[] c : cases) {
+            for (int i = 1; i < c.length; i++) assertEquals(c[i], c[0], ProxyNode.inferRegion(c[i]));
+        }
+        assertEquals("OTHER", ProxyNode.inferRegion(null));
+        assertEquals("JP", node("日本 01", 1).region());
+        // 明确的地名优先于夹在名字里的代码
+        assertEquals("HK", ProxyNode.inferRegion("香港-US解锁"));
+    }
+
+    @Test
+    public void filterAndSortNodesAppliesAllCriteria() {
+        ProxyNode hk1 = node("香港 01", 120);
+        ProxyNode hk2 = node("HK 02 IEPL", 40);
+        ProxyNode jp = node("日本 01", 0);
+        ProxyNode us = node("US 01", -1);
+        ProxyNode us2 = node("US 02", 40);
+        ProxyNode info = node("剩余流量：10G", 5);
+        ProxyNode other = node("Korea 01", 300);
+        hk2.sourceName = "机场B";
+        us.type = "vless";
+        List<ProxyNode> all = Arrays.asList(hk1, hk2, jp, us, us2, info, null, other);
+
+        // 无条件：原顺序，去掉 null；不改入参
+        assertEquals(Arrays.asList("香港 01", "HK 02 IEPL", "日本 01", "US 01", "US 02", "剩余流量：10G", "Korea 01"),
+                names(NodePoolStore.filterAndSortNodes(all, null, null, false, false)));
+        assertEquals(8, all.size());
+        assertTrue(NodePoolStore.filterAndSortNodes(null, "x", "HK", true, true).isEmpty());
+
+        assertEquals(6, NodePoolStore.filterAndSortNodes(all, "", "ALL", true, false).size());
+        assertEquals(Arrays.asList("香港 01", "HK 02 IEPL"),
+                names(NodePoolStore.filterAndSortNodes(all, " ", "hk", false, false)));
+        assertEquals(Arrays.asList("剩余流量：10G", "Korea 01"),
+                names(NodePoolStore.filterAndSortNodes(all, null, "OTHER", false, false)));
+        assertEquals(Collections.singletonList("Korea 01"),
+                names(NodePoolStore.filterAndSortNodes(all, null, "OTHER", true, false)));
+
+        // 关键词：不分大小写，多词全部命中，可匹配服务器/协议/来源
+        assertEquals(Collections.singletonList("HK 02 IEPL"),
+                names(NodePoolStore.filterAndSortNodes(all, "iepl hk", null, false, false)));
+        assertEquals(Collections.singletonList("HK 02 IEPL"),
+                names(NodePoolStore.filterAndSortNodes(all, "机场b", null, false, false)));
+        assertEquals(Collections.singletonList("US 01"),
+                names(NodePoolStore.filterAndSortNodes(all, "VLESS", null, false, false)));
+        assertEquals(Arrays.asList("US 01", "US 02"),
+                names(NodePoolStore.filterAndSortNodes(all, "us example.com", null, false, false)));
+        assertTrue(NodePoolStore.filterAndSortNodes(all, "nomatch", null, false, false).isEmpty());
+        assertTrue(NodePoolStore.filterAndSortNodes(all, "01", "SG", false, false).isEmpty());
+
+        // 排序：已测通按延迟升序（同延迟保持原顺序）> 未测 > 超时
+        assertEquals(Arrays.asList("HK 02 IEPL", "US 02", "香港 01", "Korea 01", "US 01", "日本 01"),
+                names(NodePoolStore.filterAndSortNodes(all, null, null, true, true)));
+        assertEquals(Arrays.asList("US 02", "US 01"),
+                names(NodePoolStore.filterAndSortNodes(all, "us", "US", true, true)));
+    }
+
     private static final class InMemoryKv implements KeyValueStore {
         private final Map<String, Object> map = new HashMap<>();
 
